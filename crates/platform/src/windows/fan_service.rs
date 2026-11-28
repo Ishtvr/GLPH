@@ -506,6 +506,18 @@ fn curve_of(points: &[FanPoint]) -> Result<FanCurve, String> {
     .map_err(String::from)
 }
 
+/// Returns the single controlling temperature for synchronized CPU/GPU fan
+/// control: the hotter of CPU and awake GPU. When the dGPU is asleep (`None`),
+/// follows the CPU temperature. Missing or non-finite CPU telemetry returns
+/// `None` so callers fail closed to maximum cooling.
+fn controlling_temperature(cpu_c: Option<f64>, gpu_c: Option<i32>) -> Option<i32> {
+    let cpu_t = cpu_c.filter(|t| t.is_finite()).map(|t| t.round() as i32)?;
+    Some(match gpu_c {
+        Some(gpu_t) => cpu_t.max(gpu_t),
+        None => cpu_t,
+    })
+}
+
 fn requested_level(
     mode: FanMode,
     curve: Option<&FanCurve>,
@@ -694,7 +706,7 @@ fn run_loop(
     let mut last_gpu: Option<(i32, Instant)> = None;
     let mut last_ir: Option<(u8, Instant)> = None;
     let mut last_hub: Option<(bool, Instant)> = None;
-    let mut smoother = (Smoother::default(), Smoother::default());
+    let mut smoother = Smoother::default();
     let mut last_heartbeat: Option<Instant> = None;
     let mut last_heartbeat_unix_ms = None;
     let mut last_written_mode = None;
@@ -761,6 +773,7 @@ fn run_loop(
                 // without blasting 100 % fans via `release_maximum()`.
                 cpu = None;
                 gpu = None;
+                smoother = Smoother::default();
                 last_heartbeat = None;
                 last_written_mode = None;
                 last_written_levels = None;
@@ -814,6 +827,7 @@ fn run_loop(
                 last_heartbeat = None;
                 last_written_mode = None;
                 last_written_levels = None;
+                smoother = Smoother::default();
                 cpu = None;
                 gpu = None;
                 report(&idle(
@@ -829,6 +843,7 @@ fn run_loop(
             if mode == FanMode::Bios {
                 last_heartbeat = None;
                 last_written_levels = None;
+                smoother = Smoother::default();
                 cpu = None;
                 gpu = None;
                 report(&pause(
@@ -847,6 +862,7 @@ fn run_loop(
                 Ok(None) => {
                     last_heartbeat = None;
                     last_written_levels = None;
+                    smoother = Smoother::default();
                     cpu = None;
                     gpu = None;
                     report(&pause(
@@ -862,6 +878,7 @@ fn run_loop(
                 Err(e) => {
                     last_heartbeat = None;
                     last_written_levels = None;
+                    smoother = Smoother::default();
                     cpu = None;
                     gpu = None;
                     report(&pause(
@@ -998,6 +1015,7 @@ fn run_loop(
                 last_heartbeat = None;
                 last_written_mode = None;
                 last_written_levels = None;
+                smoother = Smoother::default();
                 cpu = None;
                 gpu = None;
                 drop(write_lease);
@@ -1038,12 +1056,12 @@ fn run_loop(
                         ir_limit_c,
                         protection,
                     ));
-            let target = |t: Option<i32>| requested_level(mode, curve.as_ref(), full, t);
-            let cpu_t = cpu_c.map(|t| t.round() as i32);
-            // The GPU fan follows the hotter of GPU and CPU when the GPU sleeps.
-            let gpu_t = gpu_c.or(cpu_t);
-            let cpu_level = smoother.0.step(target(cpu_t));
-            let gpu_level = smoother.1.step(target(gpu_t));
+            // Both fans run synchronously from the hotter of CPU and awake GPU
+            // temperature through a single shared smoother so they never drift
+            // out of phase or spin at mismatched speeds.
+            let controlling_t = controlling_temperature(cpu_c, gpu_c);
+            let level = smoother.step(requested_level(mode, curve.as_ref(), full, controlling_t));
+            let (cpu_level, gpu_level) = (level, level);
             let levels_changed = last_written_levels != Some((cpu_level, gpu_level))
                 || last_written_mode != Some(mode)
                 || write_was_blocked;
@@ -1222,6 +1240,20 @@ mod tests {
             requested_level(FanMode::Curve, None, false, None),
             fan::MAX_LEVEL
         );
+    }
+
+    #[test]
+    fn controlling_temperature_synchronizes_both_fans_to_the_hotter_sensor() {
+        // CPU hotter than GPU -> follows CPU.
+        assert_eq!(controlling_temperature(Some(78.4), Some(55)), Some(78));
+        // GPU hotter than CPU -> follows GPU.
+        assert_eq!(controlling_temperature(Some(61.6), Some(74)), Some(74));
+        // Sleeping dGPU (None) -> follows CPU without waking GPU.
+        assert_eq!(controlling_temperature(Some(54.2), None), Some(54));
+        // Missing or non-finite CPU reading fails closed (None -> MAX_LEVEL).
+        assert_eq!(controlling_temperature(None, Some(60)), None);
+        assert_eq!(controlling_temperature(Some(f64::NAN), Some(60)), None);
+        assert_eq!(controlling_temperature(Some(f64::INFINITY), Some(60)), None);
     }
 
     #[test]

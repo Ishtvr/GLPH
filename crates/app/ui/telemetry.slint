@@ -60,7 +60,7 @@ export global TelemetryState {
     in property <string> cpu-temp-value: "—";
     in property <bool> cpu-temp-valid: false;
     in property <string> cpu-peak-text: "—";
-    in property <string> cpu-temp-kind-badge: "Tctl";
+    in property <string> cpu-temp-kind-badge: "";
     in property <string> cpu-power: "—";
     in property <string> cpu-clock: "—";
     in property <string> cpu-util: "—";
@@ -1282,10 +1282,10 @@ export component TelemetryPage inherits VerticalLayout {
             kpi1-value: TelemetryState.gpu-power;
             kpi2-label: Theme.tr("telemetry.col_clock");
             kpi2-value: TelemetryState.gpu-clock;
-            kpi3-label: Theme.tr("telemetry.kpi_vram");
-            kpi3-value: TelemetryState.gpu-vram-summary;
-            kpi4-label: Theme.tr("telemetry.col_load");
-            kpi4-value: TelemetryState.gpu-util;
+            kpi3-label: Theme.tr("telemetry.col_load");
+            kpi3-value: TelemetryState.gpu-util;
+            kpi4-label: Theme.tr("telemetry.kpi_vram");
+            kpi4-value: TelemetryState.gpu-vram-summary;
         }
     }
 

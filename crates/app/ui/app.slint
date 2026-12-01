@@ -1204,14 +1204,6 @@ export component AppWindow inherits Window {
                                         enabled: Workbench.preset-ready && !Workbench.busy && Workbench.confirm-kind == 0;
                                         selected(value) => { Workbench.select-preset(self.current-index); }
                                     }
-
-                                    new-preset := ActionButton {
-                                        text: "+";
-                                        control-width: Theme.info-width;
-                                        accessible-label: Workbench.tr("preset.new");
-                                        enabled: Workbench.preset-ready && !Workbench.busy && Workbench.confirm-kind == 0;
-                                        clicked => { Workbench.new-preset(); }
-                                    }
                                 }
 
                                 HorizontalLayout {
@@ -1232,10 +1224,6 @@ export component AppWindow inherits Window {
                                         enabled: Workbench.preset-ready && !Workbench.busy && Workbench.confirm-kind == 0;
                                         edited(text) => { Workbench.name-edited(text); }
                                     }
-
-                                    Rectangle {
-                                        width: Theme.info-width;
-                                    }
                                 }
 
                                 HorizontalLayout {
@@ -1245,6 +1233,17 @@ export component AppWindow inherits Window {
                                         text: Workbench.tr("battery.behaviour");
                                         color: Theme.muted;
                                         vertical-alignment: center;
+                                        horizontal-stretch: 0;
+                                    }
+
+                                    battery-info := InfoButton {
+                                        label: Workbench.tr("battery.behaviour_info");
+                                        enabled: Workbench.confirm-kind == 0;
+                                        active: root.battery-details;
+                                        clicked => { root.battery-details = !root.battery-details; }
+                                    }
+
+                                    Rectangle {
                                         horizontal-stretch: 1;
                                     }
 
@@ -1256,20 +1255,29 @@ export component AppWindow inherits Window {
                                         enabled: Workbench.preset-ready && !Workbench.busy && Workbench.confirm-kind == 0;
                                         selected(value) => { Workbench.battery-selected(self.current-index); }
                                     }
-
-                                    battery-info := InfoButton {
-                                        label: Workbench.tr("battery.behaviour_info");
-                                        enabled: Workbench.confirm-kind == 0;
-                                        active: root.battery-details;
-                                        clicked => { root.battery-details = !root.battery-details; }
-                                    }
                                 }
 
-                                if root.battery-details: Text {
-                                    text: Workbench.tr("info.battery_behaviour");
-                                    color: Theme.muted;
-                                    font-size: 12px;
-                                    wrap: word-wrap;
+                                if root.battery-details: HorizontalLayout {
+                                    padding-right: 16px;
+                                    Rectangle {
+                                        horizontal-stretch: 1;
+                                        background: Theme.surface-fill;
+                                        border-radius: 6px;
+                                        border-width: Theme.card-border-width;
+                                        border-color: Theme.surface-border;
+                                        HorizontalLayout {
+                                            padding-left: 12px;
+                                            padding-right: 12px;
+                                            padding-top: 10px;
+                                            padding-bottom: 10px;
+                                            Text {
+                                                text: Workbench.tr("info.battery_behaviour");
+                                                color: Theme.muted;
+                                                font-size: 12px;
+                                                wrap: word-wrap;
+                                            }
+                                        }
+                                    }
                                 }
 
                                 HorizontalLayout {
@@ -1279,6 +1287,17 @@ export component AppWindow inherits Window {
                                         text: Workbench.tr("fan_profile.link");
                                         color: Theme.muted;
                                         vertical-alignment: center;
+                                        horizontal-stretch: 0;
+                                    }
+
+                                    fan-link-info := InfoButton {
+                                        label: Workbench.tr("ui.info") + ": " + Workbench.tr("fan_profile.link");
+                                        enabled: Workbench.confirm-kind == 0;
+                                        active: root.fan-link-details;
+                                        clicked => { root.fan-link-details = !root.fan-link-details; }
+                                    }
+
+                                    Rectangle {
                                         horizontal-stretch: 1;
                                     }
 
@@ -1290,20 +1309,29 @@ export component AppWindow inherits Window {
                                         enabled: Workbench.preset-ready && !Workbench.busy && Workbench.confirm-kind == 0;
                                         selected(value) => { Workbench.profile-fan-selected(self.current-index); }
                                     }
-
-                                    fan-link-info := InfoButton {
-                                        label: Workbench.tr("ui.info") + ": " + Workbench.tr("fan_profile.link");
-                                        enabled: Workbench.confirm-kind == 0;
-                                        active: root.fan-link-details;
-                                        clicked => { root.fan-link-details = !root.fan-link-details; }
-                                    }
                                 }
 
-                                if root.fan-link-details: Text {
-                                    text: Workbench.tr("fan_profile.manual_note");
-                                    color: Theme.muted;
-                                    font-size: 12px;
-                                    wrap: word-wrap;
+                                if root.fan-link-details: HorizontalLayout {
+                                    padding-right: 16px;
+                                    Rectangle {
+                                        horizontal-stretch: 1;
+                                        background: Theme.surface-fill;
+                                        border-radius: 6px;
+                                        border-width: Theme.card-border-width;
+                                        border-color: Theme.surface-border;
+                                        HorizontalLayout {
+                                            padding-left: 12px;
+                                            padding-right: 12px;
+                                            padding-top: 10px;
+                                            padding-bottom: 10px;
+                                            Text {
+                                                text: Workbench.tr("fan_profile.manual_note");
+                                                color: Theme.muted;
+                                                font-size: 12px;
+                                                wrap: word-wrap;
+                                            }
+                                        }
+                                    }
                                 }
 
                                 for group[index] in Workbench.groups: PresetGroup {

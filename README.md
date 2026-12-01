@@ -12,11 +12,11 @@ GLPH runs completely independently of OEM bloatware and third-party monitoring s
 
 ## Screenshots
 
-### Dedicated Telemetry Tab (Live CPU, GPU, RTX 50 Hotspot & Cooling)
-![GLPH Telemetry Tab](docs/screenshots/telemetry.png)
-
-### Overview & Unified Temperature History
+### Overview — Live Telemetry & All GPU / CPU / Thermal / Windows Tuning Settings
 ![GLPH Overview](docs/screenshots/overview.png)
+
+### Dedicated Telemetry Tab (Symmetrical CPU & GPU Sensors, CPU & RTX 50 Hotspot & Cooling)
+![GLPH Telemetry Tab](docs/screenshots/telemetry.png)
 
 <details>
 <summary><strong>More screenshots (Light Theme, Fan Curves, Optional HP OMEN Plugin & Plugin Manager)</strong></summary>
@@ -39,9 +39,10 @@ GLPH runs completely independently of OEM bloatware and third-party monitoring s
 
 ## Key Features
 
-- **Native Hardware Telemetry Tab:**
-  - **AMD Ryzen CPU:** Tctl, CCD1 & CCD2 temperatures, RAPL package power, Core / SoC rails, PPT / TDC / EDC + active limits, Vcore & SoC voltage, thermal limit, and APERF/MPERF effective clocks.
-  - **NVIDIA GeForce GPU:** Exact core temperature (`1/256 °C`), **GPU Hotspot temperature (RTX 20 / 30 / 40 via NVAPI & RTX 50 Blackwell via signed PawnIO `Nvidia.bin` BJT registers)** with `Δ` core-to-hotspot spread and `≥ 95 °C` warning highlight, GDDR6X/GDDR7 memory junction temperature, core voltage, core/memory clocks, VRAM usage, P-State, throttle reasons, and PCIe link status.
+- **Raise GPU Power Limit / TGP Beyond Stock OEM Limits (Flashless):** Increase the discrete NVIDIA GPU's dynamic TGP ceiling without flashing a custom VBIOS (e.g. raising a stock `115 W` laptop limit up to `140 W` with safe PnP handshake and rollback), alongside Dynamic Boost, core/VRAM clock offsets, and Delta V/F curves with Blackwell drift guard.
+- **Native Hardware Telemetry Tab (Symmetrical CPU ↔ GPU Matrix):**
+  - **AMD Ryzen CPU:** Core temperature, **CPU Hotspot** with `Δ` spread and `≥ 95 °C` warning highlight, CCD1 / CCD2 temperatures, RAPL package power, Core / SoC rails, PPT / TDC / EDC + active limits, Vcore & SoC voltage, thermal limit, and APERF/MPERF effective clocks.
+  - **NVIDIA GeForce GPU:** Exact core temperature (`1/256 °C`), **GPU Hotspot temperature (RTX 20 / 30 / 40 via NVAPI & RTX 50 Blackwell via signed PawnIO `Nvidia.bin` BJT registers)** with `Δ` core-to-hotspot spread and `≥ 95 °C` warning highlight, GDDR6X/GDDR7 memory temperature, core voltage, core/memory clocks, VRAM usage, P-State, throttle reasons, and PCIe link status.
   - **Cooling & Chassis:** Live CPU/GPU fan RPM, chassis IR surface temperature, and active cooling state.
 - **Live Polling Rate (`250 ms` – `5 s`):** Switchable live in the Telemetry header and synced with Settings, with `1 min / 5 min / 15 min` chart windows and anti-flicker stale-hold buffering shared with the Overview page.
 - **Zero Telemetry in Tray & D3cold Sleep Guard:** Hiding or minimizing GLPH to the tray releases all hardware handles and pauses all timers (`0 %` CPU, `0` dGPU wakeups). On battery or when a Hybrid/Optimus dGPU enters `D3cold`, GPU polling pauses automatically without waking the card.
@@ -63,6 +64,8 @@ GLPH targets Windows x64 gaming laptops with **AMD Ryzen** processors and **NVID
 | **Laptop Fan / OEM Controls** | Generic Windows power & display controls on any laptop; **HP OMEN** fan curves, chassis IR, 4-zone RGB & HP modes via WMI | Native Windows Power/Display APIs; optional **`hp-omen-control` plugin** & `GLPHService` for HP BIOS WMI | Optional `hp-omen-control-2.0.0.glph` plugin (HP OMEN laptops only) |
 | **Operating System** | **Windows 11 x64** / **Windows 10 x64** (Build 19041+) | Secure Boot & Memory Integrity (HVCI) compatible | Administrator approval for `PawnIO` / machine install |
 
+> **Experimental Hardware Tuning Notice:** All tuning features — especially **raising the GPU power / TGP limit**, Delta V/F curves, and AMD CPU SMU / Curve Optimizer settings — have so far **only been tested on the reference HP OMEN 16 (`8E35` / Ryzen 9 `8940HX` / RTX 5070 Laptop)** and have **not yet been verified on other laptop models or devices**. Read-only telemetry works broadly across supported AMD/NVIDIA hardware, while write controls on untested hardware should be used cautiously.
+>
 > **No third-party monitoring app required:** GLPH does **not** depend on HWiNFO, HWMonitor, GPU-Z, LibreHardwareMonitor, or OMEN Gaming Hub. The read-only hardware modules (`AMDFamily17.bin`, `RyzenSMU.bin`, `Nvidia.bin`) are compiled directly into `glph.exe` and talk only to the signed open-source Windows kernel driver **PawnIO 2.2.0**.
 
 ---
@@ -166,3 +169,4 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\build-release.ps1
 - **UI Framework:** [Slint](third-party/Slint/LICENSE.md) (Royalty-free desktop license).
 - **Embedded signed hardware modules (`AMDFamily17.bin`, `RyzenSMU.bin`, `Nvidia.bin`):** [PawnIO.Modules](https://github.com/namazso/PawnIO.Modules) (`0.2.11`, **LGPL-2.1-or-later** — corresponding module sources and license texts are shipped in every release archive under `third-party/PawnIO.Modules/`).
 - **Disclaimer:** Hardware voltage, power-limit, and fan-curve tuning interacts with low-level firmware and silicon limits. **Use at your own risk.**
+- **AI-Assisted Development:** This project is developed with the assistance of AI.

@@ -347,12 +347,14 @@ impl TelemetryUiState {
             |v| state.set_chassis_ir_limit(v),
             chassis_limit,
         );
-        let cooling_mode = s
-            .cooling_state
-            .as_deref()
-            .filter(|v| !v.trim().is_empty())
-            .map(ToOwned::to_owned)
-            .unwrap_or_else(|| DASH.to_owned());
+        let cooling_mode = match s.cooling_state.as_deref().map(str::trim) {
+            Some("curve") => t("fan.quick.curve").to_owned(),
+            Some("bios") => t("fan.quick.auto").to_owned(),
+            Some("max") => t("fan.quick.max").to_owned(),
+            Some("paused") => t("telemetry.status_paused").to_owned(),
+            Some(other) if !other.is_empty() => other.to_owned(),
+            _ => DASH.to_owned(),
+        };
         set_if_changed(
             state.get_cooling_mode_label(),
             |v| state.set_cooling_mode_label(v),
@@ -449,38 +451,68 @@ fn build_cpu_rows(
     let cpu = s.cpu.as_ref();
     let hw = cpu.and_then(|c| c.hardware.as_ref());
 
+    // On AMD Zen 4 (Dragon Range), SMN 0x59800 (Tctl) is the hottest die point
+    // (CPU Hotspot), while CCD1/CCD2 (SMN 0x59B08/0x59B0C) are the core chiplets.
+    let tctl_c = cpu.and_then(|c| c.temperature_c).filter(|v| v.is_finite());
+    let ccd1_c = hw.and_then(|h| h.ccd1_temp_c).filter(|v| v.is_finite());
+    let ccd2_c = hw.and_then(|h| h.ccd2_temp_c).filter(|v| v.is_finite());
+    let ccd_max_c = match (ccd1_c, ccd2_c) {
+        (Some(a), Some(b)) => Some(a.max(b)),
+        (Some(a), None) => Some(a),
+        (None, Some(b)) => Some(b),
+        (None, None) => None,
+    };
+    let cpu_die_c = ccd_max_c.or(tctl_c);
+    let cpu_hotspot_c = match (tctl_c, ccd_max_c) {
+        (Some(t), Some(c)) => Some(t.max(c)),
+        (Some(t), None) => Some(t),
+        (None, Some(c)) => Some(c),
+        (None, None) => None,
+    };
+    let cpu_hotspot_row = if let Some(hs) = cpu_hotspot_c {
+        let delta_sub = cpu_die_c
+            .map(|die| hs - die)
+            .filter(|d| d.is_finite() && *d >= 0.1)
+            .map(|d| format!("Δ +{} °C", crate::i18n::number(&format!("{d:.1}"))))
+            .unwrap_or_default();
+        let state = if hs >= 95.0 { ROW_WARNING } else { ROW_LIVE };
+        metric_row(
+            t("telemetry.row_ccd1"),
+            format_temp_1dec(hs),
+            delta_sub,
+            state,
+        )
+    } else {
+        opt_row(t("telemetry.row_ccd1"), None, String::new())
+    };
+    let ccd_pair = match (ccd1_c, ccd2_c) {
+        (Some(a), Some(b)) => Some(format!(
+            "{} / {} °C",
+            crate::i18n::number(&format!("{a:.1}")),
+            crate::i18n::number(&format!("{b:.1}"))
+        )),
+        (Some(a), None) => Some(format_temp_1dec(a)),
+        (None, Some(b)) => Some(format_temp_1dec(b)),
+        (None, None) => None,
+    };
+
     let thermal = vec![
         opt_row(
             t("telemetry.row_pkg_tctl"),
-            cpu.and_then(|c| c.temperature_c).map(format_temp_1dec),
+            cpu_die_c.map(format_temp_1dec),
             String::new(),
         ),
-        opt_row(
-            t("telemetry.row_ccd1"),
-            hw.and_then(|h| h.ccd1_temp_c).map(format_temp_1dec),
-            String::new(),
-        ),
-        opt_row(
-            t("telemetry.row_ccd2"),
-            hw.and_then(|h| h.ccd2_temp_c).map(format_temp_1dec),
-            String::new(),
-        ),
-        opt_row(
-            t("telemetry.row_thermal_limit"),
-            hw.and_then(|h| h.thermal_limit_c)
-                .filter(|v| v.is_finite() && *v > 0.0)
-                .map(|v| format!("{} °C", v.round() as i32)),
-            String::new(),
-        ),
+        cpu_hotspot_row,
+        opt_row(t("telemetry.row_ccd2"), ccd_pair, String::new()),
     ];
 
     let ppt_val = hw
         .and_then(|h| h.ppt_w)
         .or_else(|| cpu.and_then(|c| c.package_power_w));
-    let ppt_sub = hw
+    let ppt_limit_val = hw
         .and_then(|h| h.ppt_limit_w)
         .filter(|v| v.is_finite() && *v > 0.0)
-        .map_or_else(String::new, |lim| format!("Limit {} W", lim.round() as i32));
+        .map(|lim| format!("{} W", lim.round() as i32));
 
     let core_soc = match (
         hw.and_then(|h| h.core_power_w),
@@ -494,6 +526,59 @@ fn build_cpu_rows(
         (Some(c), None) if c.is_finite() => Some(format_watts_1dec(c)),
         _ => None,
     };
+
+    let avg_clock_sub = hw
+        .and_then(|h| h.effective_clocks.as_ref())
+        .and_then(|clocks| {
+            let vals: Vec<f64> = clocks
+                .processors
+                .iter()
+                .map(|p| p.effective_mhz)
+                .filter(|v| v.is_finite() && *v > 0.0)
+                .collect();
+            (!vals.is_empty()).then(|| vals.iter().sum::<f64>() / vals.len() as f64)
+        })
+        .map(|avg_mhz| {
+            format!(
+                "{} {} GHz",
+                t("telemetry.avg_prefix"),
+                crate::i18n::number(&format!("{:.2}", avg_mhz / 1000.0))
+            )
+        })
+        .unwrap_or_default();
+
+    let soc_v_sub = hw
+        .and_then(|h| h.soc_v)
+        .filter(|v| v.is_finite() && *v > 0.0)
+        .map(|v| format!("SoC {}", format_volts(Some(v))))
+        .unwrap_or_default();
+
+    // 5 rows aligned 1:1 with GPU (Power, Power limit, Clock, Voltage, Core/SoC power).
+    let power = vec![
+        opt_row(
+            t("telemetry.row_ppt"),
+            ppt_val.filter(|v| v.is_finite()).map(format_watts_1dec),
+            String::new(),
+        ),
+        opt_row(
+            t("telemetry.row_core_soc_power"),
+            ppt_limit_val,
+            String::new(),
+        ),
+        opt_row(
+            t("telemetry.row_eff_clock"),
+            metrics.cpu_clock_ghz.map(|v| format_cpu_clock_ghz(Some(v))),
+            avg_clock_sub,
+        ),
+        opt_row(
+            t("telemetry.row_vcore"),
+            hw.and_then(|h| h.vcore_v)
+                .filter(|v| v.is_finite() && *v > 0.0)
+                .map(|v| format_volts(Some(v))),
+            soc_v_sub,
+        ),
+        opt_row(t("telemetry.row_vsoc"), core_soc, String::new()),
+    ];
 
     let tdc_edc = match (hw.and_then(|h| h.tdc_a), hw.and_then(|h| h.edc_a)) {
         (Some(tdc), Some(edc)) if tdc.is_finite() && edc.is_finite() => {
@@ -513,63 +598,24 @@ fn build_cpu_rows(
         _ => String::new(),
     };
 
-    let power = vec![
-        opt_row(
-            t("telemetry.row_ppt"),
-            ppt_val.filter(|v| v.is_finite()).map(format_watts_1dec),
-            ppt_sub,
-        ),
-        opt_row(t("telemetry.row_core_soc_power"), core_soc, String::new()),
-        opt_row(t("telemetry.row_tdc_edc"), tdc_edc, tdc_edc_sub),
-    ];
-
-    let avg_clock_sub = hw
-        .and_then(|h| h.effective_clocks.as_ref())
-        .and_then(|clocks| {
-            let vals: Vec<f64> = clocks
-                .processors
-                .iter()
-                .map(|p| p.effective_mhz)
-                .filter(|v| v.is_finite() && *v > 0.0)
-                .collect();
-            (!vals.is_empty()).then(|| vals.iter().sum::<f64>() / vals.len() as f64)
-        })
-        .map(|avg_mhz| {
-            format!(
-                "Ø {} GHz",
-                crate::i18n::number(&format!("{:.2}", avg_mhz / 1000.0))
-            )
-        })
-        .unwrap_or_default();
-
-    let clocks = vec![
-        opt_row(
-            t("telemetry.row_eff_clock"),
-            metrics.cpu_clock_ghz.map(|v| format_cpu_clock_ghz(Some(v))),
-            avg_clock_sub,
-        ),
-        opt_row(
-            t("telemetry.row_vcore"),
-            hw.and_then(|h| h.vcore_v)
-                .filter(|v| v.is_finite() && *v > 0.0)
-                .map(|v| format_volts(Some(v))),
-            String::new(),
-        ),
-        opt_row(
-            t("telemetry.row_vsoc"),
-            hw.and_then(|h| h.soc_v)
-                .filter(|v| v.is_finite() && *v > 0.0)
-                .map(|v| format_volts(Some(v))),
-            String::new(),
-        ),
+    // 3 rows aligned 1:1 with GPU Load & Status.
+    let status_rows = vec![
         opt_row(
             t("telemetry.row_cpu_load"),
             metrics.cpu_util_pct.map(|v| format_util_pct(Some(v))),
             String::new(),
         ),
+        opt_row(
+            t("telemetry.row_thermal_limit"),
+            hw.and_then(|h| h.thermal_limit_c)
+                .filter(|v| v.is_finite() && *v > 0.0)
+                .map(|v| format!("{} °C", v.round() as i32)),
+            String::new(),
+        ),
+        opt_row(t("telemetry.row_tdc_edc"), tdc_edc, tdc_edc_sub),
     ];
 
-    (thermal, power, clocks)
+    (thermal, power, status_rows)
 }
 
 fn build_gpu_rows(
@@ -659,6 +705,7 @@ fn build_gpu_rows(
             format!("Max {} W", max_w.round() as i32)
         });
 
+    // 5 rows aligned 1:1 with CPU (Power, Power limit, Clock, Voltage, Memory clock).
     let power = vec![
         opt_row(
             t("telemetry.row_gpu_power"),
@@ -675,31 +722,29 @@ fn build_gpu_rows(
             String::new(),
         ),
         opt_row(
-            t("telemetry.row_gpu_mem_clock"),
-            g.and_then(|g| g.memory_clock_mhz)
-                .map(|m| format_gpu_clock_mhz(Some(m))),
-            String::new(),
-        ),
-        opt_row(
             t("telemetry.row_gpu_voltage"),
             g.and_then(|g| g.voltage_mv)
                 .filter(|v| v.is_finite() && *v > 0.0)
                 .map(|mv| format!("{} mV", mv.round() as i32)),
             String::new(),
         ),
+        opt_row(
+            t("telemetry.row_gpu_mem_clock"),
+            g.and_then(|g| g.memory_clock_mhz)
+                .map(|m| format_gpu_clock_mhz(Some(m))),
+            String::new(),
+        ),
     ];
 
-    let load_val = if asleep {
-        None
+    let (load_val, load_sub) = if asleep {
+        (None, String::new())
     } else {
-        match (
-            metrics.gpu_util_pct,
-            g.and_then(|g| g.memory_utilization_percent),
-        ) {
-            (Some(gpu_u), Some(mem_u)) => Some(format!("{gpu_u} % · {mem_u} %")),
-            (Some(gpu_u), None) => Some(format!("{gpu_u} %")),
-            _ => None,
-        }
+        let gpu_load = metrics.gpu_util_pct.map(|u| format!("{u} %"));
+        let mem_sub = g
+            .and_then(|g| g.memory_utilization_percent)
+            .map(|mem_u| format!("VRAM {mem_u} %"))
+            .unwrap_or_default();
+        (gpu_load, mem_sub)
     };
 
     let vram_val = if asleep {
@@ -726,23 +771,25 @@ fn build_gpu_rows(
         (DASH.to_owned(), ROW_MUTED)
     };
 
-    let pcie_val = g.and_then(|g| match (g.pcie_gen, g.pcie_width) {
-        (Some(pcie_gen), Some(width)) if pcie_gen > 0 && width > 0 => {
-            Some(format!("Gen{pcie_gen} ×{width}"))
-        }
-        _ => None,
-    });
+    let pcie_sub = g
+        .and_then(|g| match (g.pcie_gen, g.pcie_width) {
+            (Some(pcie_gen), Some(width)) if pcie_gen > 0 && width > 0 => {
+                Some(format!("Gen{pcie_gen} ×{width}"))
+            }
+            _ => None,
+        })
+        .unwrap_or_default();
 
+    // 3 rows aligned 1:1 with CPU Load & Status.
     let memory = vec![
-        opt_row(t("telemetry.row_gpu_load"), load_val, String::new()),
+        opt_row(t("telemetry.row_gpu_load"), load_val, load_sub),
         opt_row(t("telemetry.row_gpu_vram"), vram_val, String::new()),
         metric_row(
             t("telemetry.row_gpu_pstate"),
             pstate_val,
-            String::new(),
+            pcie_sub,
             pstate_state,
         ),
-        opt_row(t("telemetry.row_gpu_pcie"), pcie_val, String::new()),
     ];
 
     (thermal, power, memory)
@@ -1263,5 +1310,51 @@ mod tests {
         let (hot_thermal, _, _) = build_gpu_rows(&snap, &metrics);
         assert_eq!(hot_thermal[1].state, ROW_WARNING);
         assert!(hot_thermal[1].sub_value.as_str().starts_with("Δ +34"));
+    }
+
+    #[test]
+    fn cpu_and_gpu_sensor_matrices_are_symmetrical_and_show_cpu_hotspot() {
+        let mut snap = Snapshot {
+            cpu: Some(glph_core::CpuSample {
+                temperature_c: Some(68.8),
+                hardware: Some(glph_core::CpuHardwareSample {
+                    ccd1_temp_c: Some(62.0),
+                    ccd2_temp_c: Some(47.5),
+                    ppt_w: Some(48.5),
+                    ppt_limit_w: Some(80.0),
+                    vcore_v: Some(1.185),
+                    soc_v: Some(1.050),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            }),
+            gpu: Some(glph_core::GpuSample {
+                name: "NVIDIA GeForce RTX 5070 Laptop GPU".into(),
+                temperature_c: Some(64),
+                temperature_exact_c: Some(64.2),
+                hotspot_temp_c: Some(74.8),
+                memory_temp_c: Some(68.0),
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        let metrics = CurrentMetrics::from_snapshot(&snap);
+        let (cpu_th, cpu_pw, cpu_st) = build_cpu_rows(&snap, &metrics);
+        let (gpu_th, gpu_pw, gpu_st) = build_gpu_rows(&snap, &metrics);
+
+        // Every section has identical row counts across CPU & GPU for 1:1 horizontal alignment.
+        assert_eq!((cpu_th.len(), cpu_pw.len(), cpu_st.len()), (3, 5, 3));
+        assert_eq!((gpu_th.len(), gpu_pw.len(), gpu_st.len()), (3, 5, 3));
+
+        // CPU Row 0 = CPU core/CCD max (62.0 °C), Row 1 = Hotspot (68.8 °C, Δ +6.8 °C).
+        assert!(cpu_th[0].value.as_str().contains("62"));
+        assert!(cpu_th[1].value.as_str().contains("68"));
+        assert!(cpu_th[1].sub_value.as_str().starts_with("Δ +6"));
+        assert_eq!(cpu_th[1].state, ROW_LIVE);
+
+        // CPU Hotspot >= 95 °C triggers warning state.
+        snap.cpu.as_mut().unwrap().temperature_c = Some(96.0);
+        let (hot_cpu_th, _, _) = build_cpu_rows(&snap, &metrics);
+        assert_eq!(hot_cpu_th[1].state, ROW_WARNING);
     }
 }

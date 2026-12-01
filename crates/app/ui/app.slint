@@ -28,8 +28,8 @@ import {
 } from "primitives.slint";
 import { PluginRowData, PluginNavData, PluginTable } from "settings-plugins.slint";
 export { PluginRowData, PluginNavData } from "settings-plugins.slint";
-import { TelemetryPanel, TelemetryState, TelemetryTick } from "telemetry.slint";
-export { TelemetryState, TelemetryTick } from "telemetry.slint";
+import { TelemetryPage, TelemetryPanel, TelemetryState, TelemetryTick, SensorMetricRow } from "telemetry.slint";
+export { TelemetryState, TelemetryTick, SensorMetricRow } from "telemetry.slint";
 
 export struct FieldData {
     index: int,
@@ -895,6 +895,7 @@ export component AppWindow inherits Window {
                 width: max(0px, parent.width - 214px);
                 text: Workbench.busy ? Workbench.tr("control.working")
                     : Workbench.page < 2 ? Workbench.tr("ui.overview")
+                    : Workbench.page == 5 ? Workbench.tr("ui.telemetry")
                     : Workbench.page == 2 ? Workbench.tr("ui.cooling")
                     : Workbench.page == 3 ? (Workbench.active-plugin-title != "" ? Workbench.active-plugin-title : Workbench.tr("ui.lighting"))
                     : Workbench.tr("settings.title");
@@ -953,6 +954,14 @@ export component AppWindow inherits Window {
                 selected: Workbench.page < 2;
                 enabled: Workbench.confirm-kind == 0;
                 clicked => { Workbench.navigate(0); }
+            }
+
+            navigation-telemetry := NavigationItem {
+                kind: 4;
+                text: Workbench.tr("ui.telemetry");
+                selected: Workbench.page == 5;
+                enabled: Workbench.confirm-kind == 0;
+                clicked => { Workbench.navigate(5); }
             }
 
             navigation-cooling := NavigationItem {
@@ -1382,6 +1391,20 @@ export component AppWindow inherits Window {
                                 }
                             }
                         }
+                    }
+                }
+
+                telemetry-page := ScrollView {
+                    content-width: self.visible-width - 12px;
+                    content-height: telemetry-page-content.preferred-height;
+                    visible: Workbench.page == 5 && !Workbench.curve-open;
+                    telemetry-page-content := VerticalLayout {
+                        width: min(Theme.workspace-width, parent.width);
+                        x: (parent.width - self.width) / 2;
+                        y: 0px;
+                        height: self.preferred-height;
+                        padding: 20px;
+                        TelemetryPage { }
                     }
                 }
 

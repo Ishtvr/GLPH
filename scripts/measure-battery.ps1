@@ -1,6 +1,6 @@
 <#
 .SYNOPSIS
-Read-only battery measurement for Omen Hub++ (German or English Windows).
+Read-only battery measurement for GLPH (German or English Windows).
 
 .DESCRIPTION
 Samples the power source, the battery discharge rate, the dGPU power state

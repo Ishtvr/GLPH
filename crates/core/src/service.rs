@@ -98,6 +98,10 @@ pub struct ServiceStatus {
     pub protection: u8,
     pub cpu_level: u8,
     pub gpu_level: u8,
+    #[serde(default)]
+    pub cpu_fan_rpm: Option<u32>,
+    #[serde(default)]
+    pub gpu_fan_rpm: Option<u32>,
     pub paused: bool,
     pub suspended: bool,
     pub updated_unix_ms: u64,
@@ -117,6 +121,8 @@ impl Default for ServiceStatus {
             protection: 0,
             cpu_level: 0,
             gpu_level: 0,
+            cpu_fan_rpm: None,
+            gpu_fan_rpm: None,
             paused: false,
             suspended: false,
             updated_unix_ms: 0,

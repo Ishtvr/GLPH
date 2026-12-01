@@ -1,11 +1,11 @@
-﻿# Reproduce the actual preset -> chart path. Metadata only; no Apply/UAC/SET.
+# Reproduce the actual preset -> chart path. Metadata only; no Apply/UAC/SET.
 #requires -Version 5.1
 param([string]$Executable='')
 $ErrorActionPreference='Stop'
 # UI labels below are German; pin the app language so the checks stay stable.
 $env:OMEN_HUB_LANG = 'de'
 $taskRepo=Split-Path -Parent $PSScriptRoot
-$taskExe=if($Executable){(Resolve-Path -LiteralPath $Executable).Path}else{Join-Path $taskRepo 'dist\Omen Hub++.exe'}
+$taskExe=if($Executable){(Resolve-Path -LiteralPath $Executable).Path}else{Join-Path $taskRepo 'dist\glph.exe'}
 $taskName='Curve draft '+[Guid]::NewGuid().ToString('N')
 function Read-CurveJson {param([string[]]$Arguments);$taskRaw=& $taskExe @Arguments|Out-String;if($LASTEXITCODE-ne0){throw $taskRaw};$taskRaw|ConvertFrom-Json}
 $taskStore=Read-CurveJson @('profile-storage')

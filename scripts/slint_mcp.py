@@ -17,7 +17,7 @@ class McpClient:
         if params is not None:
             data['params'] = params
         headers = {'Content-Type': 'application/json', 'Accept': 'application/json, text/event-stream',
-                   'User-Agent': 'OmenHubPlusPlus-Slint-Preparation/0.0.0'}
+                   'User-Agent': 'GLPH-Slint-Preparation/0.0.0'}
         if self.session:
             headers['Mcp-Session-Id'] = self.session
         if self.version:

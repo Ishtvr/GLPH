@@ -1,9 +1,9 @@
-﻿param([string]$Executable)
+param([string]$Executable)
 $ErrorActionPreference = 'Stop'
 # UI labels below are German; pin the app language so the checks stay stable.
 $env:OMEN_HUB_LANG = 'de'
 $taskRepo = Split-Path -Parent $PSScriptRoot
-if (-not $Executable) { $Executable = Join-Path $taskRepo 'dist\Omen Hub++.exe' }
+if (-not $Executable) { $Executable = Join-Path $taskRepo 'dist\glph.exe' }
 $taskExe = (Resolve-Path -LiteralPath $Executable).Path
 if (-not ('OmenUiSmoke' -as [type])) {
     Add-Type @'
@@ -28,7 +28,7 @@ public static class OmenUiSmoke {
         EnumWindows((hwnd, param) => {
             uint pid; GetWindowThreadProcessId(hwnd, out pid);
             var name = new StringBuilder(128); GetClassName(hwnd, name, name.Capacity);
-            if (pid == owner && name.ToString() == "OmenHubPlusPlusWindow") { result = hwnd; return false; }
+            if (pid == owner && name.ToString() == "GLPHWindow") { result = hwnd; return false; }
             return true;
         }, IntPtr.Zero);
         return result;

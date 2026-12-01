@@ -4,7 +4,7 @@ use serde::{Deserialize, Serialize};
 /// Default live telemetry polling interval in milliseconds.
 pub const TELEMETRY_POLL_DEFAULT_MS: u32 = 1000;
 /// Allowed discrete telemetry polling intervals in milliseconds.
-pub const TELEMETRY_POLL_OPTIONS_MS: [u32; 5] = [500, 1000, 2000, 3000, 5000];
+pub const TELEMETRY_POLL_OPTIONS_MS: [u32; 6] = [250, 500, 1000, 2000, 3000, 5000];
 
 pub fn is_valid_telemetry_poll_ms(ms: u32) -> bool {
     TELEMETRY_POLL_OPTIONS_MS.contains(&ms)
@@ -18,7 +18,7 @@ pub fn telemetry_poll_index(ms: u32) -> usize {
             TELEMETRY_POLL_OPTIONS_MS
                 .iter()
                 .position(|&opt| opt == TELEMETRY_POLL_DEFAULT_MS)
-                .unwrap_or(1)
+                .unwrap_or(2)
         })
 }
 
@@ -31,6 +31,7 @@ pub fn telemetry_poll_from_index(index: usize) -> u32 {
 
 pub fn telemetry_poll_label(ms: u32) -> &'static str {
     match ms {
+        250 => "250 ms",
         500 => "500 ms",
         1000 => "1 s",
         2000 => "2 s",
@@ -151,7 +152,7 @@ mod tests {
             let round_trip: AppSettings = serde_json::from_str(&json).unwrap();
             assert_eq!(round_trip, settings);
         }
-        for bad in [0, 100, 250, 750, 1500, 4000, 10_000, u32::MAX] {
+        for bad in [0, 100, 200, 750, 1500, 4000, 10_000, u32::MAX] {
             let settings = AppSettings {
                 telemetry_poll_ms: bad,
                 ..Default::default()
@@ -161,7 +162,7 @@ mod tests {
             assert!(err.contains("settings.invalid_telemetry_poll"));
         }
         assert_eq!(telemetry_poll_from_index(99), TELEMETRY_POLL_DEFAULT_MS);
-        assert_eq!(telemetry_poll_index(9999), 1);
+        assert_eq!(telemetry_poll_index(9999), 2);
     }
     #[test]
     fn unknown_preferences_and_future_schemas_cannot_be_overwritten_as_defaults() {

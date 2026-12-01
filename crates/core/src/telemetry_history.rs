@@ -11,16 +11,16 @@ use std::{
     time::{Duration, Instant},
 };
 
-/// Maximum retained points: 720 samples covers 6 minutes at 500 ms (headroom
-/// beyond the 5-minute window so edge interpolation stays smooth).
-pub const MAX_HISTORY_SAMPLES: usize = 720;
-const MAX_RETENTION_SECS: f64 = 315.0;
+/// Maximum retained points: 3600 samples covers 15 minutes at 250 ms polling.
+pub const MAX_HISTORY_SAMPLES: usize = 3600;
+const MAX_RETENTION_SECS: f64 = 915.0;
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub enum HistoryWindow {
     #[default]
     Sec60,
     Min5,
+    Min15,
 }
 
 impl HistoryWindow {
@@ -28,13 +28,15 @@ impl HistoryWindow {
         match self {
             Self::Sec60 => 60.0,
             Self::Min5 => 300.0,
+            Self::Min15 => 900.0,
         }
     }
 
     pub const fn from_index(index: i32) -> Self {
         match index {
             0 => Self::Sec60,
-            _ => Self::Min5,
+            1 => Self::Min5,
+            _ => Self::Min15,
         }
     }
 
@@ -42,6 +44,7 @@ impl HistoryWindow {
         match self {
             Self::Sec60 => 0,
             Self::Min5 => 1,
+            Self::Min15 => 2,
         }
     }
 
@@ -51,6 +54,7 @@ impl HistoryWindow {
         match self {
             Self::Sec60 => ["-1:00", "-0:45", "-0:30", "-0:15", "0:00"],
             Self::Min5 => ["-5:00", "-3:45", "-2:30", "-1:15", "0:00"],
+            Self::Min15 => ["-15:00", "-11:15", "-7:30", "-3:45", "0:00"],
         }
     }
 }
@@ -132,10 +136,15 @@ impl CurrentMetrics {
                 .and_then(|c| c.busy_percent)
                 .filter(|v| v.is_finite())
                 .map(|v| v.clamp(0.0, 100.0) as f32),
-            gpu_temp_c: gpu
-                .and_then(|g| g.temperature_c)
-                .filter(|&v| (0..=150).contains(&v))
-                .map(|v| v as f32),
+            gpu_temp_c: gpu.and_then(|g| {
+                g.temperature_exact_c
+                    .filter(|v| v.is_finite() && (0.0..=150.0).contains(v))
+                    .or_else(|| {
+                        g.temperature_c
+                            .filter(|&v| (0..=150).contains(&v))
+                            .map(|v| v as f32)
+                    })
+            }),
             gpu_watts: gpu
                 .and_then(|g| g.power_w)
                 .filter(|v| v.is_finite() && *v >= 0.0)
@@ -255,8 +264,35 @@ impl TemperatureHistory {
         self.push_at(self.origin.elapsed(), cpu_temp_c, gpu_temp_c);
     }
 
+    /// Inserts a clean `(None, None)` break marker so resuming from tray or
+    /// standby never draws a diagonal line across the paused interval.
+    pub fn push_gap(&mut self) {
+        if let Some(last) = self.samples.back()
+            && last.cpu_temp_c.is_none()
+            && last.gpu_temp_c.is_none()
+        {
+            return;
+        }
+        let now = self.origin.elapsed();
+        let gap_at = self.samples.back().map_or(now, |last| {
+            let midpoint = last.at + now.saturating_sub(last.at) / 2;
+            if midpoint > last.at {
+                midpoint
+            } else {
+                last.at + Duration::from_millis(1)
+            }
+        });
+        self.push_at(gap_at, None, None);
+    }
+
     /// Extracts CPU/GPU temperatures from `snapshot` and appends them now.
     pub fn push_snapshot(&mut self, snapshot: &Snapshot) {
+        if snapshot.telemetry_paused {
+            return;
+        }
+        if snapshot.history_gap {
+            self.push_gap();
+        }
         let metrics = CurrentMetrics::from_snapshot(snapshot);
         self.push_now(metrics.cpu_temp_c, metrics.gpu_temp_c);
     }
@@ -328,9 +364,7 @@ impl TemperatureHistory {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{
-        CpuHardwareSample, CpuHardwareSource, CpuSample, CpuTemperatureKind, GpuSample, cpu::*,
-    };
+    use crate::{CpuHardwareSample, CpuSample, GpuSample, cpu::*};
 
     #[test]
     fn ring_buffer_retains_five_minutes_at_500ms_and_computes_window_peaks() {
@@ -410,9 +444,38 @@ mod tests {
             HistoryWindow::Min5.x_axis_ticks(),
             ["-5:00", "-3:45", "-2:30", "-1:15", "0:00"]
         );
+        assert_eq!(
+            HistoryWindow::Min15.x_axis_ticks(),
+            ["-15:00", "-11:15", "-7:30", "-3:45", "0:00"]
+        );
+        assert_eq!(HistoryWindow::from_index(2), HistoryWindow::Min15);
+        assert_eq!(HistoryWindow::Min15.index(), 2);
         assert_eq!(format_duration_mm_ss(0), "0:00");
         assert_eq!(format_duration_mm_ss(75), "1:15");
         assert_eq!(format_duration_mm_ss(300), "5:00");
+    }
+
+    #[test]
+    fn ring_buffer_retains_fifteen_minutes_at_250ms_and_splits_gaps() {
+        let mut hist = TemperatureHistory::new();
+        for i in 0..3601u64 {
+            hist.push_at(Duration::from_millis(i * 250), Some(65.0), Some(55.0));
+        }
+        assert!(hist.len() <= MAX_HISTORY_SAMPLES);
+        let v15 = hist.window(HistoryWindow::Min15);
+        assert_eq!(v15.window, HistoryWindow::Min15);
+        assert!(v15.samples.len() >= 3590);
+
+        let mut gapped = TemperatureHistory::new();
+        gapped.push_at(Duration::from_secs(1), Some(60.0), Some(50.0));
+        gapped.push_gap();
+        gapped.push_at(Duration::from_secs(60), Some(62.0), Some(52.0));
+        let view = gapped.window(HistoryWindow::Min5);
+        assert!(
+            view.samples
+                .iter()
+                .any(|s| s.cpu_temp_c.is_none() && s.gpu_temp_c.is_none())
+        );
     }
 
     #[test]
@@ -424,9 +487,6 @@ mod tests {
                 package_power_w: Some(48.3),
                 temperature_c: Some(74.5),
                 hardware: Some(CpuHardwareSample {
-                    schema: 1,
-                    source: CpuHardwareSource::PawnioAmdRapl,
-                    temperature_kind: CpuTemperatureKind::AmdTctl,
                     package_power_w: Some(48.3),
                     temperature_c: Some(74.5),
                     power_interval_ms: Some(1000),
@@ -446,7 +506,7 @@ mod tests {
                             },
                         ],
                     }),
-                    warnings: vec![],
+                    ..Default::default()
                 }),
                 ..Default::default()
             }),

@@ -1,11 +1,11 @@
-﻿# Owned native UI integration; fixed read-only CPU helper uses explicit Windows UAC.
+# Owned native UI integration; fixed read-only CPU helper uses explicit Windows UAC.
 #requires -Version 5.1
 param([string]$CaptureDirectory,[ValidateRange(1,20)][int]$ResumeCycles=3)
 $ErrorActionPreference='Stop'
 # UI labels below are German; pin the app language so the checks stay stable.
 $env:OMEN_HUB_LANG = 'de'
 $taskRepo=Split-Path -Parent $PSScriptRoot
-$taskExe=Join-Path $taskRepo 'dist\Omen Hub++.exe'
+$taskExe=Join-Path $taskRepo 'dist\glph.exe'
 New-Item -ItemType Directory -Force -Path (Join-Path $taskRepo '.local') | Out-Null
 if(-not('OmenCpuSensorSmoke'-as[type])){Add-Type @'
 using System;
@@ -27,7 +27,7 @@ public static class OmenCpuSensorSmoke {
  [DllImport("user32.dll",EntryPoint="SendMessageTimeoutW",CharSet=CharSet.Unicode)] static extern IntPtr Read(IntPtr hwnd,uint msg,UIntPtr p,StringBuilder value,uint flags,uint timeout,out UIntPtr result);
  public static string Text(IntPtr hwnd){var text=new StringBuilder(16384);UIntPtr result;Read(hwnd,13,(UIntPtr)text.Capacity,text,2,1000,out result);return text.ToString();}
  public static string AllText(IntPtr hwnd){var values=new List<string>();EnumChildWindows(hwnd,(h,a)=>{values.Add(Text(h));return true;},IntPtr.Zero);return string.Join("\n",values);}
- public static IntPtr Find(uint process){IntPtr found=IntPtr.Zero;EnumWindows((h,a)=>{uint owner;GetWindowThreadProcessId(h,out owner);var name=new StringBuilder(128);GetClassName(h,name,name.Capacity);if(owner==process&&name.ToString()=="OmenHubPlusPlusWindow"){found=h;return false;}return true;},IntPtr.Zero);return found;}
+ public static IntPtr Find(uint process){IntPtr found=IntPtr.Zero;EnumWindows((h,a)=>{uint owner;GetWindowThreadProcessId(h,out owner);var name=new StringBuilder(128);GetClassName(h,name,name.Capacity);if(owner==process&&name.ToString()=="GLPHWindow"){found=h;return false;}return true;},IntPtr.Zero);return found;}
 }
 '@}
 function Wait-CpuText {param([IntPtr]$Window,[string]$Pattern,[int]$Seconds=15)

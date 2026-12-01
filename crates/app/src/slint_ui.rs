@@ -760,7 +760,12 @@ impl Host {
                 .selected
                 .as_ref()
                 .and_then(|p| preset_fields::display_value(p, field.feature));
+            let stashed = saved
+                .is_none()
+                .then(|| view.stashed.get(&field.feature))
+                .flatten();
             let value = saved
+                .or(stashed)
                 .cloned()
                 .or_else(|| view.defaults.get(&field.feature).cloned())
                 .unwrap_or_else(|| field.initial());
@@ -899,9 +904,10 @@ impl Host {
     /// Dynamic Boost is toggled on or off, without modifying user-included rows.
     fn sync_unticked_mode_defaults(&self) {
         let view = self.view.borrow();
-        let Some(record) = view.as_ref().map(|v| &v.defaults_record) else {
+        let Some(view_ref) = view.as_ref() else {
             return;
         };
+        let record = &view_ref.defaults_record;
         let catalog = preset_fields::fields();
         let mut fields = self.fields.borrow_mut();
         let dynamic_boost = catalog
@@ -911,7 +917,7 @@ impl Host {
         let (mode_tdc, mode_edc) = record.mode_tdc_edc(dynamic_boost);
         let mode_slow = record.mode_slow_ppt_mw(dynamic_boost);
         for (field, draft) in catalog.iter().zip(fields.iter_mut()) {
-            if draft.included {
+            if draft.included || view_ref.stashed.contains_key(&field.feature) {
                 continue;
             }
             let target = match field.feature {
@@ -942,9 +948,13 @@ impl Host {
         }
         let catalog = preset_fields::fields();
         {
+            let view = self.view.borrow();
             let mut fields = self.fields.borrow_mut();
             for (field, draft) in catalog.iter().zip(fields.iter_mut()) {
                 if draft.included
+                    || view
+                        .as_ref()
+                        .is_some_and(|v| v.stashed.contains_key(&field.feature))
                     || field.feature.descriptor().value_kind == ValueKind::Boolean
                     || field.feature.descriptor().value_kind == ValueKind::VfCurve
                 {
@@ -1045,6 +1055,41 @@ impl Host {
             return Err(t("preset.name_required").into());
         }
         let mut edits = vec![];
+        let mut stashed = vec![];
+        let read_cores_strict = || -> Result<Vec<CoreDelta>, String> {
+            self.cores
+                .borrow()
+                .iter()
+                .enumerate()
+                .map(|(i, core)| {
+                    let mut core = core.clone();
+                    core.steps = data
+                        .get_cores()
+                        .row_data(i)
+                        .ok_or(t("preset.co_steps_invalid"))?
+                        .value
+                        .parse()
+                        .map_err(|_| t("preset.co_steps_invalid"))?;
+                    Ok(core)
+                })
+                .collect()
+        };
+        let read_cores_best_effort = || -> Vec<CoreDelta> {
+            self.cores
+                .borrow()
+                .iter()
+                .enumerate()
+                .map(|(i, core)| {
+                    let mut core = core.clone();
+                    if let Some(row) = data.get_cores().row_data(i)
+                        && let Ok(parsed) = row.value.trim().parse::<i32>()
+                    {
+                        core.steps = parsed;
+                    }
+                    core
+                })
+                .collect()
+        };
         for (field, draft) in preset_fields::fields()
             .iter()
             .zip(self.fields.borrow().iter())
@@ -1052,30 +1097,48 @@ impl Host {
             let value = if field.feature.descriptor().value_kind == ValueKind::Boolean {
                 Some(Value::Boolean(draft.included))
             } else if !draft.included {
+                // Remember non-default values of unchecked controls so toggling
+                // settings off (or switching All-Core <-> Per-Core) never wipes
+                // the user's tuning across saves or restarts.
+                let candidate = match field.feature.descriptor().value_kind {
+                    ValueKind::Integer => {
+                        glph_core::preset::parse_number(&draft.text, field.scale())
+                            .ok()
+                            .map(Value::Integer)
+                            .or_else(|| {
+                                matches!(draft.value, Value::Integer(_))
+                                    .then(|| draft.value.clone())
+                            })
+                    }
+                    ValueKind::PerCore => Some(Value::PerCore(read_cores_best_effort())),
+                    ValueKind::VfCurve => match &draft.value {
+                        Value::VfCurve(pts) if !pts.is_empty() => Some(draft.value.clone()),
+                        _ => None,
+                    },
+                    ValueKind::Choice => Some(draft.value.clone()),
+                    _ => None,
+                };
+                if let Some(candidate) = candidate {
+                    let default = view
+                        .defaults
+                        .get(&field.feature)
+                        .cloned()
+                        .unwrap_or_else(|| field.initial());
+                    let setting = glph_core::profiles::Setting {
+                        feature: field.feature,
+                        value: candidate,
+                    };
+                    if setting.value != default && setting.validate().is_ok() {
+                        stashed.push(setting);
+                    }
+                }
                 None
             } else {
                 Some(match field.feature.descriptor().value_kind {
                     ValueKind::Integer => {
                         Value::Integer(glph_core::preset::parse_number(&draft.text, field.scale())?)
                     }
-                    ValueKind::PerCore => Value::PerCore(
-                        self.cores
-                            .borrow()
-                            .iter()
-                            .enumerate()
-                            .map(|(i, core)| {
-                                let mut core = core.clone();
-                                core.steps = data
-                                    .get_cores()
-                                    .row_data(i)
-                                    .ok_or(t("preset.co_steps_invalid"))?
-                                    .value
-                                    .parse()
-                                    .map_err(|_| t("preset.co_steps_invalid"))?;
-                                Ok(core)
-                            })
-                            .collect::<Result<Vec<_>, String>>()?,
-                    ),
+                    ValueKind::PerCore => Value::PerCore(read_cores_strict()?),
                     _ => draft.value.clone(),
                 })
             };
@@ -1125,6 +1188,7 @@ impl Host {
                 self.append_profile_fan(&mut edits, data.get_preset_startup())?;
                 edits
             },
+            stashed,
             startup: (data.get_preset_startup() != view.startup_enabled)
                 .then_some(data.get_preset_startup()),
             battery: {
@@ -1302,6 +1366,7 @@ impl Host {
                 native.set_minimized(false);
                 native.focus_window();
             });
+            self.telemetry.borrow().set_paused(&w, false);
         }
         self.update_icon();
         self.visible.set(true);
@@ -1313,13 +1378,43 @@ impl Host {
         if unsafe { self.tray.ensure(self.hwnd.get()) } {
             self.icon_hwnd.set(ptr::null_mut());
             if let Some(w) = self.window.upgrade() {
+                self.telemetry.borrow().set_paused(&w, true);
                 let _ = w.hide();
             }
             self.visible.set(false);
             self.notice_timer.stop();
             self.pacing_timer.stop();
+            self.surface_timer.stop();
             self.pacing.borrow_mut().reset();
             let _ = self.tx.send(ui::Request::Visibility(false));
+        }
+    }
+    fn select_poll_rate(&self, index: i32) {
+        let clamped = index.max(0) as usize;
+        let ms = glph_core::app_settings::telemetry_poll_from_index(clamped);
+        let idx = glph_core::app_settings::telemetry_poll_index(ms) as i32;
+        if let Some(w) = self.window.upgrade() {
+            w.global::<TelemetryState>().set_poll_rate_index(idx);
+            w.global::<Workbench>().set_poll_rate_index(idx);
+        }
+        if let Some(base) = self.baseline_settings.borrow_mut().as_mut() {
+            base.options.telemetry_poll_ms = ms;
+        }
+        if !self.test {
+            let _ = self.tx.send(ui::Request::PollInterval(ms));
+            thread::spawn(move || {
+                if let Ok(store) = ProfileStore::user_data() {
+                    let mut opts = store.app_settings().unwrap_or_default();
+                    if opts.telemetry_poll_ms != ms {
+                        opts.telemetry_poll_ms = ms;
+                        let _ = store.save_app_settings(&opts);
+                    }
+                }
+            });
+        } else if let Some(store) = &self.test_settings {
+            let mut opts = store.app_settings().unwrap_or_default();
+            opts.telemetry_poll_ms = ms;
+            let _ = store.save_app_settings(&opts);
         }
     }
     fn exit(&self) {
@@ -1808,9 +1903,10 @@ impl Host {
         d.set_autostart(s.run_entry.is_some());
         d.set_start_in_tray(s.options.start_in_tray);
         d.set_close_index(i32::from(!s.options.close_to_tray));
-        d.set_poll_rate_index(glph_core::app_settings::telemetry_poll_index(
-            s.options.telemetry_poll_ms,
-        ) as i32);
+        let poll_idx =
+            glph_core::app_settings::telemetry_poll_index(s.options.telemetry_poll_ms) as i32;
+        d.set_poll_rate_index(poll_idx);
+        w.global::<TelemetryState>().set_poll_rate_index(poll_idx);
         d.set_hold_preset(s.options.hold_preset);
         d.set_gpu_tgp_max_w(s.gpu_tgp_max_w.to_string().into());
         d.set_gpu_tgp_max_error("".into());
@@ -1995,7 +2091,7 @@ unsafe extern "system" fn event_proc(
             host.show();
             return 0;
         }
-        if message == navigate_message() && message != 0 && wparam <= 4 {
+        if message == navigate_message() && message != 0 && wparam <= 5 {
             host.show();
             host.navigate(wparam as i32);
             return 0;
@@ -2152,7 +2248,7 @@ pub fn run(
                         .file_name()
                         .is_some_and(|n| n.to_string_lossy().starts_with("omen-ui-settings-"))
                     || !std::fs::read_to_string(path.join("ui-test-only.marker"))
-                        .is_ok_and(|text| text.trim_end() == "Omen Hub++ isolated UI settings")
+                        .is_ok_and(|text| text.trim_end() == "GLPH isolated UI settings")
                 {
                     return Err("Invalid isolated UI settings directory".into());
                 }
@@ -2304,14 +2400,16 @@ pub fn run(
         d.set_y_ticks(host.curve_y_ticks.clone().into());
         d.set_point_labels(host.curve_point_labels.clone().into());
         d.set_settings_tab_dirty(Rc::new(VecModel::from(vec![false, false, false, false])).into());
-        d.set_poll_rate_choices(strings(
-            glph_core::app_settings::TELEMETRY_POLL_OPTIONS_MS
-                .iter()
-                .map(|&ms| glph_core::app_settings::telemetry_poll_label(ms).to_owned()),
-        ));
-        d.set_poll_rate_index(
-            glph_core::app_settings::telemetry_poll_index(initial_poll_ms) as i32,
-        );
+        let poll_labels: Vec<String> = glph_core::app_settings::TELEMETRY_POLL_OPTIONS_MS
+            .iter()
+            .map(|&ms| glph_core::app_settings::telemetry_poll_label(ms).to_owned())
+            .collect();
+        let poll_idx = glph_core::app_settings::telemetry_poll_index(initial_poll_ms) as i32;
+        d.set_poll_rate_choices(strings(poll_labels.clone()));
+        d.set_poll_rate_index(poll_idx);
+        let ts = window.global::<TelemetryState>();
+        ts.set_poll_rate_labels(strings(poll_labels));
+        ts.set_poll_rate_index(poll_idx);
     }
     window.global::<Theme>().set_reduce_motion(test);
     if test {
@@ -2456,9 +2554,21 @@ pub fn run(
                 gpu: Some(glph_core::GpuSample {
                     name: format!("GPU · {}", t("ui.test_data")),
                     temperature_c: Some(64),
+                    temperature_exact_c: Some(64.2),
+                    memory_temp_c: Some(68.0),
+                    hotspot_temp_c: Some(74.8),
                     clock_mhz: Some(2115),
+                    memory_clock_mhz: Some(12001),
                     power_w: Some(87.0),
+                    voltage_mv: Some(875.0),
                     utilization_percent: Some(78),
+                    memory_utilization_percent: Some(41),
+                    vram_used_mb: Some(4300),
+                    vram_total_mb: Some(8151),
+                    pstate: Some(0),
+                    throttle_reasons: Some(0),
+                    pcie_gen: Some(4),
+                    pcie_width: Some(8),
                     enforced_limit_w: Some(135.0),
                     default_limit_w: Some(135.0),
                     maximum_limit_w: Some(135.0),
@@ -2484,11 +2594,28 @@ pub fn run(
                                 interval_ms: 1000,
                             }],
                         }),
+                        ccd1_temp_c: Some(69.5),
+                        ccd2_temp_c: Some(67.0),
+                        core_power_w: Some(38.2),
+                        soc_power_w: Some(9.8),
+                        vcore_v: Some(1.185),
+                        soc_v: Some(1.050),
+                        ppt_w: Some(48.0),
+                        ppt_limit_w: Some(80.0),
+                        tdc_a: Some(42.0),
+                        tdc_limit_a: Some(75.0),
+                        edc_a: Some(68.0),
+                        edc_limit_a: Some(120.0),
+                        thermal_limit_c: Some(95.0),
+                        gpu_hotspot_temp_c: None,
                         warnings: vec![],
                     }),
                     ..Default::default()
                 }),
                 cpu_hardware_status: glph_core::CpuHardwareStatus::Active,
+                cpu_fan_rpm: Some(2450),
+                gpu_fan_rpm: Some(2600),
+                cooling_state: Some("BIOS".into()),
                 chassis_temp_c: Some(37),
                 chassis_max_temp_c: Some(50),
                 ..Default::default()
@@ -2582,10 +2709,16 @@ pub fn run(
                     let visible = n.is_visible().unwrap_or(true) && !minimized;
                     if h.visible.replace(visible) != visible {
                         let _ = h.tx.send(ui::Request::Visibility(visible));
+                        if let Some(w) = h.window.upgrade() {
+                            h.telemetry.borrow().set_paused(&w, !visible);
+                        }
                         if visible {
                             h.arm_notice();
                         } else {
                             h.notice_timer.stop();
+                            h.pacing_timer.stop();
+                            h.surface_timer.stop();
+                            h.pacing.borrow_mut().reset();
                         }
                     }
                     if restored || matches!(event, winit::event::WindowEvent::Occluded(false)) {
@@ -2727,7 +2860,7 @@ pub fn entry(page: i32, selected: Option<String>) -> Result<(), String> {
         unsafe {
             let hwnd = FindWindowW(class.as_ptr(), ptr::null());
             if !hwnd.is_null() {
-                PostMessageW(hwnd, navigate_message(), page.clamp(0, 4) as usize, 0);
+                PostMessageW(hwnd, navigate_message(), page.clamp(0, 5) as usize, 0);
             }
         }
         return Ok(());
@@ -2738,6 +2871,7 @@ pub fn entry(page: i32, selected: Option<String>) -> Result<(), String> {
             2 => "fan-ui",
             3 => "keyboard-ui",
             4 => "settings-ui",
+            5 => "telemetry-ui",
             _ => "--show",
         };
         let args = format!(
@@ -2778,6 +2912,7 @@ fn test_view(id: Option<&str>, profiles: &[PerformanceProfile]) -> preset_ui::Vi
             nvidia_vbios: Some("TEST-VBIOS".into()),
         },
         defaults,
+        stashed: std::collections::BTreeMap::new(),
         defaults_record,
         curve: Ok(glph_core::vf::VfState {
             nodes: (0..80)
@@ -2819,12 +2954,25 @@ fn bind(w: &AppWindow, h: &Rc<Host>) {
         editor.on_cancel(move || host.close_color_picker(false));
     }
     {
-        let h = h.clone();
+        let ts = w.global::<TelemetryState>();
+        let host = h.clone();
         let weak = w.as_weak();
-        w.global::<TelemetryState>().on_select_window(move |index| {
+        ts.on_select_window(move |index| {
             if let Some(w) = weak.upgrade() {
-                h.telemetry.borrow_mut().select_window(&w, index);
+                host.telemetry.borrow_mut().select_window(&w, index);
             }
+        });
+        let host = h.clone();
+        ts.on_select_poll_rate(move |index| {
+            host.select_poll_rate(index);
+        });
+        let host = h.clone();
+        ts.on_open_telemetry_tab(move || {
+            host.navigate(5);
+        });
+        let host = h.clone();
+        ts.on_refresh_sensors(move || {
+            let _ = host.tx.send(ui::Request::Refresh);
         });
     }
     {
@@ -2868,11 +3016,14 @@ fn bind(w: &AppWindow, h: &Rc<Host>) {
         h.select(0);
     });
     callback!(on_include_field, |h, index, value| {
-        if let Some(row) = h.fields.borrow_mut().get_mut(index as usize) {
-            row.included = value;
-        }
+        let updated = {
+            let mut fields = h.fields.borrow_mut();
+            toggle_field_included(&preset_fields::fields(), &mut fields, index as usize, value)
+        };
         h.dirty();
-        h.update_field(index as usize);
+        for i in updated {
+            h.update_field(i);
+        }
     });
     callback!(on_slider_field, |h, index, watts| {
         let scale = preset_fields::fields()
@@ -2909,8 +3060,21 @@ fn bind(w: &AppWindow, h: &Rc<Host>) {
             if let Some(model) = rows.as_any().downcast_ref::<VecModel<CoreRow>>()
                 && let Some(mut row) = model.row_data(index as usize)
             {
-                row.value = text;
+                row.value = text.clone();
                 model.set_row_data(index as usize, row);
+            }
+        }
+        if let Ok(parsed) = text.trim().parse::<i32>() {
+            let mut cores = h.cores.borrow_mut();
+            if let Some(core) = cores.get_mut(index as usize) {
+                core.steps = parsed;
+            }
+            if let Some(pos) = preset_fields::fields()
+                .iter()
+                .position(|f| f.feature == Feature::CpuCurveOptimizerPerCore)
+                && let Some(field) = h.fields.borrow_mut().get_mut(pos)
+            {
+                field.value = Value::PerCore(cores.clone());
             }
         }
         h.dirty();
@@ -3324,6 +3488,39 @@ fn bind(w: &AppWindow, h: &Rc<Host>) {
     });
 }
 
+/// Toggles `fields[index].included = value`. Enabling All-Core Curve Optimizer
+/// automatically unchecks Per-Core (and vice versa) while leaving both fields'
+/// edited values intact so switching modes for testing takes one click and never
+/// discards stored offsets.
+fn toggle_field_included(
+    catalog: &[preset_fields::Field],
+    fields: &mut [FieldDraft],
+    index: usize,
+    value: bool,
+) -> Vec<usize> {
+    let mut updated = Vec::new();
+    if let Some(row) = fields.get_mut(index) {
+        row.included = value;
+        updated.push(index);
+    }
+    if value && let Some(toggled) = catalog.get(index) {
+        let counterpart = match toggled.feature {
+            Feature::CpuCurveOptimizerAllCore => Some(Feature::CpuCurveOptimizerPerCore),
+            Feature::CpuCurveOptimizerPerCore => Some(Feature::CpuCurveOptimizerAllCore),
+            _ => None,
+        };
+        if let Some(other) = counterpart
+            && let Some(other_idx) = catalog.iter().position(|f| f.feature == other)
+            && let Some(other_row) = fields.get_mut(other_idx)
+            && other_row.included
+        {
+            other_row.included = false;
+            updated.push(other_idx);
+        }
+    }
+    updated
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -3368,5 +3565,64 @@ mod tests {
             battery_entries(&with_template, Some(crate::battery_preset::ID), None),
             vec![Selection::Preset("preset-gaming".into())]
         );
+    }
+
+    #[test]
+    fn switching_all_core_and_per_core_mutually_toggles_without_erasing_values() {
+        let catalog = preset_fields::fields();
+        let all_idx = catalog
+            .iter()
+            .position(|f| f.feature == Feature::CpuCurveOptimizerAllCore)
+            .unwrap();
+        let per_idx = catalog
+            .iter()
+            .position(|f| f.feature == Feature::CpuCurveOptimizerPerCore)
+            .unwrap();
+        let mut drafts: Vec<FieldDraft> = catalog
+            .iter()
+            .map(|f| FieldDraft {
+                value: f.initial(),
+                included: false,
+                text: String::new(),
+            })
+            .collect();
+        let custom_cores = vec![
+            CoreDelta {
+                ccd: 0,
+                core: 0,
+                steps: -25,
+            },
+            CoreDelta {
+                ccd: 0,
+                core: 1,
+                steps: -15,
+            },
+        ];
+        drafts[all_idx].value = Value::Integer(-15);
+        drafts[all_idx].text = "-15".into();
+        drafts[per_idx].value = Value::PerCore(custom_cores.clone());
+        drafts[per_idx].included = true;
+
+        // Switching to All-Core turns Per-Core off without wiping its 16 values.
+        let changed = toggle_field_included(&catalog, &mut drafts, all_idx, true);
+        assert_eq!(changed, vec![all_idx, per_idx]);
+        assert!(drafts[all_idx].included);
+        assert!(!drafts[per_idx].included);
+        assert_eq!(drafts[per_idx].value, Value::PerCore(custom_cores.clone()));
+
+        // Switching back to Per-Core turns All-Core off without wiping "-15".
+        let changed = toggle_field_included(&catalog, &mut drafts, per_idx, true);
+        assert_eq!(changed, vec![per_idx, all_idx]);
+        assert!(drafts[per_idx].included);
+        assert!(!drafts[all_idx].included);
+        assert_eq!(drafts[all_idx].text, "-15");
+
+        // Unchecking Per-Core disables both while keeping both values intact.
+        let changed = toggle_field_included(&catalog, &mut drafts, per_idx, false);
+        assert_eq!(changed, vec![per_idx]);
+        assert!(!drafts[per_idx].included);
+        assert!(!drafts[all_idx].included);
+        assert_eq!(drafts[per_idx].value, Value::PerCore(custom_cores));
+        assert_eq!(drafts[all_idx].text, "-15");
     }
 }

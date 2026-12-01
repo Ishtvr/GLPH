@@ -1,11 +1,11 @@
-﻿# Metadata-only renders of the production lighting window. No UAC or hardware SET.
+# Metadata-only renders of the production lighting window. No UAC or hardware SET.
 #requires -Version 5.1
 param()
 $ErrorActionPreference='Stop'
 # UI labels below are German; pin the app language so the checks stay stable.
 $env:OMEN_HUB_LANG = 'de'
 $taskRepo=Split-Path -Parent $PSScriptRoot
-$taskExe=Join-Path $taskRepo 'dist\Omen Hub++.exe'
+$taskExe=Join-Path $taskRepo 'dist\glph.exe'
 $taskId='keyboard-preview-test-'+[Guid]::NewGuid().ToString('N')
 $taskStorage=& $taskExe profile-storage|Out-String|ConvertFrom-Json
 $taskRoot=[IO.Path]::GetFullPath((Join-Path $taskStorage.directory 'profiles'))

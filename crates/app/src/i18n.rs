@@ -634,7 +634,7 @@ mod tests {
                         && !literal.starts_with("OmenHubPP")
                         && !literal.starts_with("PerformanceHub")
                         // The i glyph is the language-neutral information icon.
-                        && !["GLPH", "GLPHWindow", "PerformanceHub", "Omen Hub++", "OmenHubPlusPlusWindow", "Segoe UI", "runas", "TaskbarCreated", "i"].contains(&literal)
+                        && !["GLPH", "GLPHWindow", "PerformanceHub", "Segoe UI", "runas", "TaskbarCreated", "i"].contains(&literal)
                 {
                     unexpected.push(format!("{}: {literal}", path.display()));
                 }

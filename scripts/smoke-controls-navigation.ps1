@@ -1,11 +1,11 @@
-﻿# Only our native navigation/scroll controls; no hardware apply or startup action.
+# Only our native navigation/scroll controls; no hardware apply or startup action.
 #requires -Version 5.1
 param()
 $ErrorActionPreference='Stop'
 # UI labels below are German; pin the app language so the checks stay stable.
 $env:OMEN_HUB_LANG = 'de'
 $taskRepo=Split-Path -Parent $PSScriptRoot
-$taskExe=Join-Path $taskRepo 'dist\Omen Hub++.exe'
+$taskExe=Join-Path $taskRepo 'dist\glph.exe'
 $taskId='navigation-test-'+[Guid]::NewGuid().ToString('N')
 $taskName='Navigation '+[Guid]::NewGuid().ToString('N')
 $taskStore=& $taskExe profile-storage|Out-String|ConvertFrom-Json
@@ -58,7 +58,7 @@ $taskBefore=@($taskMeta|ForEach-Object{if(Test-Path -LiteralPath $_){(Get-FileHa
 try{
  if(Test-Path -LiteralPath $taskFile){throw 'Temporary fixture exists.'}
  & $taskExe profile-create $taskId $taskName|Out-Null;if($LASTEXITCODE-ne0){throw 'Cannot create metadata fixture.'};$taskCreated=$true
- $taskWindow=Open-Navigation '' 'OmenHubPlusPlusWindow'
+ $taskWindow=Open-Navigation '' 'GLPHWindow'
  $taskUntil=(Get-Date).AddSeconds(12)
  do{$taskCombo=[OmenNavigationSmoke]::GetDlgItem($taskWindow,102);$taskCount=if($taskCombo-ne[IntPtr]::Zero){[OmenNavigationSmoke]::Message($taskCombo,0x0146)}else{0};if($taskCount-ge4){break};Start-Sleep -Milliseconds 80}while((Get-Date)-lt$taskUntil)
  $taskItems=@(for($taskI=0;$taskI-lt$taskCount;$taskI++){[OmenNavigationSmoke]::Item($taskCombo,$taskI)})

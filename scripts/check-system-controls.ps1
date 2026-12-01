@@ -1,5 +1,5 @@
 # Fixed, opt-in conservative hardware qualification, never an ordinary smoke.
-# Close tuning applications and pause Omen Hub++'s own fan task beforehand.
+# Close tuning applications and pause GLPH's own fan task beforehand.
 # Every implemented trial captures, reads back and immediately restores its
 # complete original. An incomplete recovery stops the sequence and is retained.
 #requires -Version 5.1
@@ -12,9 +12,9 @@ param(
 )
 $ErrorActionPreference='Stop'
 $taskRepo=Split-Path -Parent $PSScriptRoot
-$taskExe=if($SourceBinary){[IO.Path]::GetFullPath($SourceBinary)}else{Join-Path $taskRepo 'target\release\omen-hub-pp.exe'}
+$taskExe=if($SourceBinary){[IO.Path]::GetFullPath($SourceBinary)}else{Join-Path $taskRepo 'target\release\glph.exe'}
 if((Get-FileHash -LiteralPath $taskExe -Algorithm SHA256).Hash -ine $ExpectedBinarySha256){throw 'Qualification executable differs from the reviewed build.'}
-$taskConflicts=@('MSIAfterburner','OmenCommandCenterBackground','HP.Omen.Application.Background.Tasks.Container','Universal x86 Tuning Utility','Omen Hub++ Fan')
+$taskConflicts=@('MSIAfterburner','OmenCommandCenterBackground','HP.Omen.Application.Background.Tasks.Container','Universal x86 Tuning Utility','GLPH Fan')
 if(Get-Process -Name $taskConflicts -ErrorAction SilentlyContinue){throw 'Close the other tuning applications and pause the own fan task before qualification.'}
 $taskOut=Join-Path $taskRepo ('.local\research\system-tests\'+(Get-Date -Format 'yyyyMMdd-HHmmss'))
 New-Item -ItemType Directory -Path $taskOut -Force|Out-Null

@@ -5,7 +5,7 @@ $ErrorActionPreference='Stop'
 # UI labels below are German; pin the app language so the checks stay stable.
 $env:OMEN_HUB_LANG = 'de'
 $taskRepo=Split-Path -Parent $PSScriptRoot
-$taskExe=if($Executable){(Resolve-Path -LiteralPath $Executable).Path}else{Join-Path $taskRepo 'dist\Omen Hub++.exe'}
+$taskExe=if($Executable){(Resolve-Path -LiteralPath $Executable).Path}else{Join-Path $taskRepo 'dist\glph.exe'}
 $taskName='Preset UI '+[Guid]::NewGuid().ToString('N')
 $taskStore=& $taskExe profile-storage|Out-String|ConvertFrom-Json
 $taskProfiles=[IO.Path]::GetFullPath((Join-Path $taskStore.directory 'profiles'))

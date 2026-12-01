@@ -1,7 +1,7 @@
 param([ValidateRange(5, 55)][int]$DurationSeconds = 30)
 $ErrorActionPreference = 'Stop'
 $taskRepo = Split-Path -Parent $PSScriptRoot
-$taskExe = Join-Path $taskRepo 'dist\Omen Hub++.exe'
+$taskExe = Join-Path $taskRepo 'dist\glph.exe'
 if(-not('OmenTrayVisibility'-as[type])){Add-Type @'
 using System;
 using System.Text;
@@ -12,7 +12,7 @@ public static class OmenTrayVisibility {
  [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr hwnd,out uint pid);
  [DllImport("user32.dll",CharSet=CharSet.Unicode)] static extern int GetClassName(IntPtr hwnd,StringBuilder text,int capacity);
  [DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr hwnd);
- public static bool Hidden(uint pid){bool found=false;bool hidden=false;EnumWindows((h,a)=>{uint owner;GetWindowThreadProcessId(h,out owner);var text=new StringBuilder(128);GetClassName(h,text,text.Capacity);if(owner==pid&&text.ToString()=="OmenHubPlusPlusWindow"){found=true;hidden=!IsWindowVisible(h);return false;}return true;},IntPtr.Zero);return found&&hidden;}
+ public static bool Hidden(uint pid){bool found=false;bool hidden=false;EnumWindows((h,a)=>{uint owner;GetWindowThreadProcessId(h,out owner);var text=new StringBuilder(128);GetClassName(h,text,text.Capacity);if(owner==pid&&text.ToString()=="GLPHWindow"){found=true;hidden=!IsWindowVisible(h);return false;}return true;},IntPtr.Zero);return found&&hidden;}
 }
 '@}
 $taskProcess = Start-Process -FilePath $taskExe -ArgumentList '--tray' -PassThru -WindowStyle Hidden

@@ -367,6 +367,8 @@ mod win_service {
                         status.protection = fan_status.protection;
                         status.cpu_level = fan_status.cpu_level;
                         status.gpu_level = fan_status.gpu_level;
+                        status.cpu_fan_rpm = fan_status.cpu_fan_rpm;
+                        status.gpu_fan_rpm = fan_status.gpu_fan_rpm;
                         status.suspended = state_report.suspended.load(Ordering::Relaxed);
                         status.updated_unix_ms = fan_status.updated_unix_ms;
                     }

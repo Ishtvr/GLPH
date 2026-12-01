@@ -9,19 +9,19 @@ param(
 )
 $ErrorActionPreference='Stop'
 $taskRepo=Split-Path -Parent $PSScriptRoot
-if(-not$Executable){$Executable=Join-Path $taskRepo 'dist\Omen Hub++.exe'}
+if(-not$Executable){$Executable=Join-Path $taskRepo 'dist\glph.exe'}
 $taskExe=(Resolve-Path -LiteralPath $Executable).Path
 if((Get-FileHash -LiteralPath $taskExe).Hash-ine$ExpectedSha256){throw 'Candidate hash differs.'}
-if((Get-Item -LiteralPath $taskExe).VersionInfo.ProductName-cne'Omen Hub++'){throw 'Unexpected executable product.'}
+if((Get-Item -LiteralPath $taskExe).VersionInfo.ProductName-cne'GLPH'){throw 'Unexpected executable product.'}
 if(-not$RunDirectory){$RunDirectory=Join-Path $taskRepo ('.local\research\hp-control-check-'+[DateTimeOffset]::UtcNow.ToString('yyyyMMdd-HHmmss')+'-'+[Guid]::NewGuid().ToString('N').Substring(0,8))}
 if(Test-Path -LiteralPath $RunDirectory){throw 'Use a new evidence directory.'}
 New-Item -ItemType Directory -Path $RunDirectory|Out-Null
 $taskRun=(Resolve-Path -LiteralPath $RunDirectory).Path
-$taskStore=Join-Path ([Environment]::GetFolderPath('UserProfile')) '.omen-hub-pp'
+$taskStore=Join-Path ([Environment]::GetFolderPath('UserProfile')) '.glph'
 $taskFiles=@('startup.json','control-journal.json','fan-mode.json','active-fan-curve.json')|ForEach-Object{Join-Path $taskStore $_}
 if($ProfileId){$taskFiles+=Join-Path $taskStore ('profiles\'+$ProfileId+'.json')}
-$taskInstalled=Join-Path ([Environment]::GetFolderPath('ProgramFiles')) 'OmenHubPlusPlus'
-foreach($taskName in @('Omen Hub++.exe','Omen Hub++ Fan.exe','installation.json','controller-ownership.json','controller-cooling.json','controller-guardian-last.json')){$taskFiles+=Join-Path $taskInstalled $taskName}
+$taskInstalled=Join-Path ([Environment]::GetFolderPath('ProgramFiles')) 'GLPH'
+foreach($taskName in @('glph.exe','GLPH Fan.exe','installation.json','controller-ownership.json','controller-cooling.json','controller-guardian-last.json')){$taskFiles+=Join-Path $taskInstalled $taskName}
 function File-Snapshot {
  @($taskFiles|ForEach-Object{
   $taskPresent=Test-Path -LiteralPath $_
@@ -33,7 +33,7 @@ function Controller-Snapshot {
  [pscustomobject]@{
   service=(Get-CimInstance Win32_Service -Filter "Name='HPOmenCap'"|Select-Object Name,State,ProcessId,StartMode)
   drivers=@(Get-CimInstance Win32_SystemDriver|Where-Object{$_.Name-match'(?i)^(PawnIO|AMDRyzenMasterDriverV31|AmdPPM|AmdPpkg)$'}|Select-Object Name,State,StartMode|Sort-Object Name)
-  processes=@(Get-CimInstance Win32_Process|Where-Object{$_.Name-in@('Omen Hub++.exe','Omen Hub++ Fan.exe','OmenCommandCenterBackground.exe','HP.Omen.OmenCommandCenter.exe')}|Select-Object Name,ProcessId|Sort-Object Name,ProcessId)
+  processes=@(Get-CimInstance Win32_Process|Where-Object{$_.Name-in@('glph.exe','GLPH Fan.exe','OmenCommandCenterBackground.exe','HP.Omen.OmenCommandCenter.exe')}|Select-Object Name,ProcessId|Sort-Object Name,ProcessId)
   uxtu_task_present=$null-ne$taskUxtu
   uxtu_task_enabled=$(if($taskUxtu){[bool]$taskUxtu.Settings.Enabled}else{$null})
  }

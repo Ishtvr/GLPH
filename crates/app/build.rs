@@ -11,7 +11,7 @@ fn main() {
         slint_build::compile("ui/app.slint").expect("Compile Slint interface");
     }
     let manifest = PathBuf::from(env::var_os("CARGO_MANIFEST_DIR").unwrap());
-    let icon = manifest.join("assets/omen-hub-pp.ico");
+    let icon = manifest.join("assets/glph.ico");
     println!("cargo:rerun-if-changed={}", icon.display());
     println!("cargo:rerun-if-changed=build_support/win_resource.rs");
     if env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("windows") {

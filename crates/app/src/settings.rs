@@ -341,7 +341,7 @@ mod tests {
             options: Default::default(),
             appearance: Default::default(),
             gpu_tgp_max_w: 135,
-            run_entry: Some(r#""D:\dist\Omen Hub++.exe" --tray"#.into()),
+            run_entry: Some(r#""D:\dist\glph.exe" --tray"#.into()),
         };
         let mut backend = Fake {
             state: baseline.clone(),

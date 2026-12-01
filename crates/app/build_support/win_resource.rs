@@ -204,7 +204,7 @@ mod tests {
         let (kind, _, data) = version_resource(&VersionInfo {
             version: [0, 1, 0, 0],
             prerelease: true,
-            strings: &[("ProductName", "Omen Hub++")],
+            strings: &[("ProductName", "GLPH")],
         });
         assert_eq!(kind, RT_VERSION);
         assert_eq!(u16::from_le_bytes([data[0], data[1]]) as usize, data.len());
@@ -219,13 +219,13 @@ mod tests {
             .iter()
             .map(|c| u16::from_le_bytes([c[0], c[1]]))
             .collect();
-        let needle: Vec<u16> = "Omen Hub++".encode_utf16().collect();
+        let needle: Vec<u16> = "GLPH".encode_utf16().collect();
         assert!(text.windows(needle.len()).any(|w| w == needle));
     }
 
     #[test]
     fn committed_icon_covers_shell_and_tray_sizes() {
-        let resources = icon_resources(include_bytes!("../assets/omen-hub-pp.ico")).unwrap();
+        let resources = icon_resources(include_bytes!("../assets/glph.ico")).unwrap();
         let (_, _, group) = resources.last().unwrap();
         let sides: Vec<u8> = group[6..]
             .as_chunks::<14>()

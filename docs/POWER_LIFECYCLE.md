@@ -26,8 +26,8 @@ The `Request::Power` worker branch refreshes sensor state, not a full performanc
 ## Sign-in and read-only readiness
 
 ```powershell
-& "$env:ProgramFiles\OmenHubPlusPlus\Omen Hub++.exe" profile-startup-check
-& "$env:ProgramFiles\OmenHubPlusPlus\Omen Hub++.exe" profile-verify-current <profile-id>
+& "$env:ProgramFiles\GLPH\glph.exe" profile-startup-check
+& "$env:ProgramFiles\GLPH\glph.exe" profile-verify-current <profile-id>
 ```
 
 The first inspects the selected revision, completed application, protected installation/approval and current full startup plan. It enables/disables nothing. The second needs appropriate hardware-read permissions and verifies the exact applied profile's full live targets without repairing a mismatch. A different build or edited profile is not a valid sign-in acceptance.

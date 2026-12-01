@@ -46,9 +46,9 @@ The native preset chart returns an in-memory draft to its parent; its Accept but
 Read-only examples after building:
 
 ```powershell
-.\target\release\omen-hub-pp.exe gpu-capabilities
-.\target\release\omen-hub-pp.exe gpu-curve-read
-.\target\release\omen-hub-pp.exe profile-plan <profile-id>
+.\target\release\glph.exe gpu-capabilities
+.\target\release\glph.exe gpu-curve-read
+.\target\release\glph.exe profile-plan <profile-id>
 ```
 
 These may require device permissions but do not perform Apply. `profile-apply`, `profile-restore`, `gpu-validate*` and the hardware qualification scripts deliberately write/restore settings; they are not status checks. [Building](BUILDING.md), [Recovery](RECOVERY.md).

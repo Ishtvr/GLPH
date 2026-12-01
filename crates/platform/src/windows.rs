@@ -16,6 +16,7 @@ mod hp;
 pub mod hp_control;
 mod lighting;
 mod nvidia;
+mod nvidia_thermal;
 pub mod nvpcf_ppt;
 mod plugin_dialogs;
 pub mod service_client;
@@ -38,7 +39,7 @@ pub use device_defaults::{
     discover_active_elevated as discover_device_defaults,
     discover_passive as discover_passive_defaults,
 };
-pub use dgpu::nvidia_gpu_awake;
+pub use dgpu::{nvidia_gpu_awake, nvidia_gpu_pci_bdf};
 pub use fan_service::{
     FanServiceStatus, ForegroundCcdPinner, request_stop as stop_fan_service,
     run as run_fan_service, run_session0_cooling, run_until as run_fan_service_until,
@@ -54,6 +55,7 @@ pub use hp::{
 };
 pub use lighting::DirectLighting;
 pub use nvidia::{GpuLimitProbe, Nvidia, read_nvml_power_limits};
+pub use nvidia_thermal::{BlackwellThermalReader, BlackwellThermalReading, NVIDIA_MODULE_SHA256};
 pub use plugin_dialogs::{open_plugins_folder, pick_plugin_file};
 pub use smu::{
     LimitCalibration, SmuProbe, calibrate_limits as smu_calibrate_limits, probe as smu_probe,

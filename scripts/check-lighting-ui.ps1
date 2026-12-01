@@ -1,4 +1,4 @@
-﻿# Actual, bounded lighting UI qualification. Requires Windows administrator access.
+# Actual, bounded lighting UI qualification. Requires Windows administrator access.
 # Toggles only qualified keyboard lighting, changes one zone, and restores its
 # complete original image. Main tuning journal/startup and GPU controls are checked.
 #requires -Version 5.1
@@ -7,7 +7,7 @@ $ErrorActionPreference='Stop'
 # UI labels below are German; pin the app language so the checks stay stable.
 $env:OMEN_HUB_LANG = 'de'
 $taskRepo=Split-Path -Parent $PSScriptRoot
-$taskExe=Join-Path $taskRepo 'dist\Omen Hub++.exe'
+$taskExe=Join-Path $taskRepo 'dist\glph.exe'
 $taskRoot=Join-Path $taskRepo '.local\research\keyboard-direct'
 $taskRecovery=Join-Path $taskRepo '.tools\keyboard-direct-proof-target\release\omen-keyboard-direct-recovery.exe'
 $taskIdentity=[Security.Principal.WindowsPrincipal]::new([Security.Principal.WindowsIdentity]::GetCurrent())

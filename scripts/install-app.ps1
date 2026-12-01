@@ -10,6 +10,8 @@ param(
     [ValidateSet('Machine','User')][string]$Scope = 'Machine',
     [string]$SourceBinary = '',
     [switch]$NoDesktopShortcut,
+    [switch]$InstallPawnIO,
+    [switch]$SkipPawnIO,
     # Internal: keeps the self-elevated window readable when it fails.
     [switch]$PauseOnError
 )
@@ -45,6 +47,7 @@ function Get-GlphShortcut {
 }
 
 if ($Mode -eq 'Inspect') {
+    $pawnSvc = Get-Service -Name 'PawnIO' -ErrorAction SilentlyContinue
     [pscustomobject]@{
         Installed = (Test-Path -LiteralPath $appBinary -PathType Leaf)
         Scope = $Scope
@@ -53,6 +56,8 @@ if ($Mode -eq 'Inspect') {
         SHA256 = if (Test-Path -LiteralPath $appBinary) { (Get-FileHash -LiteralPath $appBinary -Algorithm SHA256).Hash } else { $null }
         Shortcuts = @($appShortcuts | ForEach-Object { Get-GlphShortcut $_ } | Where-Object { $null -ne $_ })
         LogonTask = ($null -ne (Get-ScheduledTask -TaskName $appTaskName -ErrorAction SilentlyContinue))
+        PawnIOInstalled = ($null -ne $pawnSvc)
+        PawnIORunning = ($null -ne $pawnSvc -and $pawnSvc.Status -eq 'Running')
     } | ConvertTo-Json -Depth 3
     return
 }
@@ -84,6 +89,8 @@ if ($Scope -eq 'Machine' -and -not ([Security.Principal.WindowsPrincipal]::new($
     $appArguments = @('-NoProfile','-ExecutionPolicy','Bypass','-File',('"' + $PSCommandPath + '"'),'-Mode',$Mode,'-Scope',$Scope,'-PauseOnError')
     if ($Mode -eq 'Install') { $appArguments += @('-SourceBinary',('"' + $appSource + '"')) }
     if ($NoDesktopShortcut) { $appArguments += '-NoDesktopShortcut' }
+    if ($InstallPawnIO) { $appArguments += '-InstallPawnIO' }
+    if ($SkipPawnIO) { $appArguments += '-SkipPawnIO' }
     $appProcess = Start-Process -FilePath (Join-Path $PSHOME 'powershell.exe') -ArgumentList $appArguments -Verb RunAs -Wait -PassThru
     if ($appProcess.ExitCode -ne 0) { throw "Elevated $Mode failed with exit code $($appProcess.ExitCode)." }
     & $PSCommandPath -Mode Inspect -Scope $Scope
@@ -275,6 +282,23 @@ try {
         }
     }
 
+    $pawnSvcBefore = Get-Service -Name 'PawnIO' -ErrorAction SilentlyContinue
+    $pawnAction = if ($null -ne $pawnSvcBefore) { 'already_installed' } else { 'not_installed' }
+    if ($InstallPawnIO -and -not $SkipPawnIO -and $null -eq $pawnSvcBefore) {
+        $pawnScript = if (-not [string]::IsNullOrWhiteSpace($PSScriptRoot)) {
+            Join-Path $PSScriptRoot 'install-pawnio.ps1'
+        } else {
+            ''
+        }
+        if (-not [string]::IsNullOrWhiteSpace($pawnScript) -and (Test-Path -LiteralPath $pawnScript -PathType Leaf)) {
+            & $pawnScript -Mode Install | Out-Null
+            $pawnSvcAfter = Get-Service -Name 'PawnIO' -ErrorAction SilentlyContinue
+            $pawnAction = if ($null -ne $pawnSvcAfter) { 'installed' } else { 'install_attempted' }
+        } else {
+            $pawnAction = 'script_missing'
+        }
+    }
+
     [pscustomobject]@{
         Installed = $true
         Scope = $Scope
@@ -285,6 +309,7 @@ try {
         SHA256 = $appSourceHash
         Shortcuts = $appCreated
         TrayTaskUpdated = $trayTaskUpdated
+        PawnIO = $pawnAction
         StartupApprovalInvalidated = ($null -ne $appPreviousHash -and $appPreviousHash -ne $appSourceHash -and (Test-Path -LiteralPath $appStartupReceipt))
         ProfileSelected = $false
         HardwareApplied = $false

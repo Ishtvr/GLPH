@@ -4,11 +4,11 @@
 param([string]$Executable='')
 $ErrorActionPreference='Stop'
 $taskRepo=Split-Path -Parent $PSScriptRoot
-if(-not$Executable){$Executable=Join-Path $taskRepo 'dist\Omen Hub++.exe'}
+if(-not$Executable){$Executable=Join-Path $taskRepo 'dist\glph.exe'}
 $taskExe=(Resolve-Path -LiteralPath $Executable).Path
 $taskOut=Join-Path $taskRepo '.local'
 New-Item -ItemType Directory -Path $taskOut -Force|Out-Null
-$taskSettings=Join-Path ([Environment]::GetFolderPath('UserProfile')) '.omen-hub-pp\app-settings.json'
+$taskSettings=Join-Path ([Environment]::GetFolderPath('UserProfile')) '.glph\app-settings.json'
 $taskOriginalSettings=if(Test-Path -LiteralPath $taskSettings){[IO.File]::ReadAllBytes($taskSettings)}else{$null}
 if($null-ne$taskOriginalSettings){[IO.File]::WriteAllBytes((Join-Path $taskOut 'tray-settings-before.bin'),$taskOriginalSettings)}
 $taskSettingsWritten=$null
@@ -43,7 +43,7 @@ public static class OmenTraySmoke {
  [DllImport("user32.dll",CharSet=CharSet.Unicode)] public static extern uint RegisterWindowMessage(string value);
  [DllImport("shell32.dll")] static extern int Shell_NotifyIconGetRect(ref Identifier id,out Rect rect);
  [DllImport("shell32.dll",CharSet=CharSet.Unicode)] static extern bool Shell_NotifyIcon(uint message,ref IconData data);
- public static IntPtr Find(uint pid){IntPtr result=IntPtr.Zero;EnumWindows((h,a)=>{uint owner;GetWindowThreadProcessId(h,out owner);var name=new StringBuilder(128);GetClassName(h,name,name.Capacity);if(owner==pid&&name.ToString()=="OmenHubPlusPlusWindow"){result=h;return false;}return true;},IntPtr.Zero);return result;}
+ public static IntPtr Find(uint pid){IntPtr result=IntPtr.Zero;EnumWindows((h,a)=>{uint owner;GetWindowThreadProcessId(h,out owner);var name=new StringBuilder(128);GetClassName(h,name,name.Capacity);if(owner==pid&&name.ToString()=="GLPHWindow"){result=h;return false;}return true;},IntPtr.Zero);return result;}
  public static bool HasIcon(IntPtr hwnd){var id=new Identifier{Size=(uint)Marshal.SizeOf(typeof(Identifier)),Window=hwnd,Id=1};Rect rect;return Shell_NotifyIconGetRect(ref id,out rect)==0&&rect.Right>rect.Left&&rect.Bottom>rect.Top;}
  public static bool DeleteOwnedIcon(IntPtr hwnd){var data=new IconData{Size=(uint)Marshal.SizeOf(typeof(IconData)),Window=hwnd,Id=1,Tip="",Info="",Title=""};return Shell_NotifyIcon(2,ref data);}
  public static void Check(IntPtr checkbox,bool value){UIntPtr result;if(Send(checkbox,0x00F1,(UIntPtr)(value?1:0),IntPtr.Zero,2,1000,out result)==IntPtr.Zero)throw new Exception("Checkbox did not respond");}

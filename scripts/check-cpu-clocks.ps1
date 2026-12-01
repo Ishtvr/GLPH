@@ -1,10 +1,10 @@
-﻿# Fixed read-only hardware validation; does not install/start a driver or tune CPU/GPU.
+# Fixed read-only hardware validation; does not install/start a driver or tune CPU/GPU.
 #requires -Version 5.1
 #requires -RunAsAdministrator
 param()
 $ErrorActionPreference='Stop'
 $taskRepo=Split-Path -Parent $PSScriptRoot
-$taskExe=Join-Path $taskRepo 'dist\Omen Hub++.exe'
+$taskExe=Join-Path $taskRepo 'dist\glph.exe'
 $taskOutput=Join-Path $taskRepo '.local\research\cpu-clocks'
 New-Item -ItemType Directory -Force -Path $taskOutput|Out-Null
 $taskRecord=[ordered]@{
@@ -20,7 +20,7 @@ function Get-PublicGpuControls {
  return (@($taskGpu.gpu.identity,$taskGpu.gpu.core,$taskGpu.gpu.memory)|ConvertTo-Json -Depth 8 -Compress)
 }
 function Get-ControlMetadata {
- $taskStore=Join-Path ([Environment]::GetFolderPath('UserProfile')) '.omen-hub-pp'
+ $taskStore=Join-Path ([Environment]::GetFolderPath('UserProfile')) '.glph'
  return (@('control-journal.json','startup.json','fan-mode.json')|ForEach-Object{
   $taskPath=Join-Path $taskStore $_
   if(Test-Path -LiteralPath $taskPath){(Get-FileHash -LiteralPath $taskPath).Hash}else{'absent'}

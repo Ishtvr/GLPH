@@ -28,9 +28,9 @@ use windows_sys::Win32::{
     UI::{Shell::*, WindowsAndMessaging::SW_HIDE},
 };
 
-// At most 64 clock rows plus eight bounded warning strings (including JSON
-// escaping). This remains a local, PID/nonce/sequence-bound measurement frame.
-const MAX_FRAME: usize = 32_768;
+// At most 64 clock rows plus PM-table fields and eight bounded warning strings
+// (including JSON escaping). Local, PID/nonce/sequence-bound measurement frame.
+const MAX_FRAME: usize = 36_864;
 const MAX_LAUNCH_FRAME: usize = 4096;
 pub(crate) const APPROVAL_FAILED: &str = "CPU_SENSOR_APPROVAL_FAILED";
 const SAMPLE: u8 = 1;
@@ -860,14 +860,8 @@ mod tests {
                     },
                     sequence: 1,
                     result: Ok(Some(CpuHardwareSample {
-                        schema: 1,
-                        source: glph_core::CpuHardwareSource::PawnioAmdRapl,
-                        temperature_kind: glph_core::CpuTemperatureKind::AmdTctl,
-                        package_power_w: None,
                         temperature_c: Some(50.0),
-                        power_interval_ms: None,
-                        effective_clocks: None,
-                        warnings: vec![],
+                        ..Default::default()
                     })),
                 };
                 let reply = serde_json::to_vec(&frame).unwrap();
@@ -1019,14 +1013,8 @@ mod tests {
             nonce: "current".into(),
             sequence: 5,
             result: Ok(Some(CpuHardwareSample {
-                schema: 1,
-                source: glph_core::CpuHardwareSource::PawnioAmdRapl,
-                temperature_kind: glph_core::CpuTemperatureKind::AmdTctl,
-                package_power_w: None,
                 temperature_c: Some(50.0),
-                power_interval_ms: None,
-                effective_clocks: None,
-                warnings: vec![],
+                ..Default::default()
             })),
         })
         .unwrap();
@@ -1102,6 +1090,7 @@ mod tests {
                     .collect(),
             }),
             warnings: vec!["\u{0001}".repeat(512); 8],
+            ..Default::default()
         };
         sample.validate().unwrap();
         let bytes = serde_json::to_vec(&Frame {
@@ -1222,14 +1211,10 @@ mod tests {
             send(
                 3,
                 Ok(Some(CpuHardwareSample {
-                    schema: 1,
-                    source: glph_core::CpuHardwareSource::PawnioAmdRapl,
-                    temperature_kind: glph_core::CpuTemperatureKind::AmdTctl,
                     package_power_w: Some(42.0),
                     temperature_c: Some(65.5),
                     power_interval_ms: Some(1000),
-                    effective_clocks: None,
-                    warnings: vec![],
+                    ..Default::default()
                 })),
             );
             unsafe { FlushFileBuffers(p.0) };

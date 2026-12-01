@@ -10,7 +10,11 @@ use glph_core::{
 use std::{
     cell::{Cell, RefCell},
     ptr,
-    sync::{Arc, Mutex, mpsc},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, Ordering},
+        mpsc,
+    },
     thread,
     time::{Duration, Instant},
 };
@@ -682,6 +686,500 @@ pub(crate) fn control_worker(
     }
 }
 
+/// Minimum grace window for transient sensor misses: `max(3 ticks, 4_000 ms)`.
+const STALE_HOLD_MIN_TICKS: u32 = 3;
+const STALE_HOLD_MIN_DURATION: Duration = Duration::from_millis(4_000);
+/// Grace window right after reopening from tray so baseline warmup never flashes `—`.
+const REOPEN_GRACE_DURATION: Duration = Duration::from_secs(3);
+/// Non-blocking refresh cadence for `GLPHService` status (chassis IR + fan RPMs).
+const SERVICE_TELEMETRY_POLL: Duration = Duration::from_secs(4);
+
+#[derive(Clone)]
+struct Held<T> {
+    value: T,
+    updated_at: Instant,
+    missed_ticks: u32,
+}
+
+fn observe_held<T: Clone>(
+    slot: &mut Option<Held<T>>,
+    incoming: Option<T>,
+    now: Instant,
+    reopen_until: Option<Instant>,
+) -> Option<T> {
+    if let Some(value) = incoming {
+        *slot = Some(Held {
+            value: value.clone(),
+            updated_at: now,
+            missed_ticks: 0,
+        });
+        return Some(value);
+    }
+    if let Some(held) = slot.as_mut() {
+        held.missed_ticks = held.missed_ticks.saturating_add(1);
+        let in_reopen = reopen_until.is_some_and(|until| now < until);
+        let in_grace = held.missed_ticks <= STALE_HOLD_MIN_TICKS
+            || now.saturating_duration_since(held.updated_at) <= STALE_HOLD_MIN_DURATION;
+        if in_reopen || in_grace {
+            return Some(held.value.clone());
+        }
+        *slot = None;
+    }
+    None
+}
+
+#[derive(Default)]
+struct CpuHwHold {
+    temperature_c: Option<Held<f64>>,
+    package_power_w: Option<Held<f64>>,
+    power_interval_ms: Option<Held<u64>>,
+    effective_clocks: Option<Held<glph_core::cpu::CpuEffectiveClocks>>,
+    ccd1_temp_c: Option<Held<f64>>,
+    ccd2_temp_c: Option<Held<f64>>,
+    core_power_w: Option<Held<f64>>,
+    soc_power_w: Option<Held<f64>>,
+    vcore_v: Option<Held<f64>>,
+    soc_v: Option<Held<f64>>,
+    ppt_w: Option<Held<f64>>,
+    ppt_limit_w: Option<Held<f64>>,
+    tdc_a: Option<Held<f64>>,
+    tdc_limit_a: Option<Held<f64>>,
+    edc_a: Option<Held<f64>>,
+    edc_limit_a: Option<Held<f64>>,
+    thermal_limit_c: Option<Held<f64>>,
+}
+
+impl CpuHwHold {
+    fn clear(&mut self) {
+        *self = Self::default();
+    }
+
+    fn merge(
+        &mut self,
+        incoming: Option<&glph_core::CpuHardwareSample>,
+        now: Instant,
+        reopen_until: Option<Instant>,
+    ) -> Option<glph_core::CpuHardwareSample> {
+        let temperature_c = observe_held(
+            &mut self.temperature_c,
+            incoming.and_then(|s| s.temperature_c),
+            now,
+            reopen_until,
+        );
+        let package_power_w = observe_held(
+            &mut self.package_power_w,
+            incoming.and_then(|s| s.package_power_w),
+            now,
+            reopen_until,
+        );
+        let power_interval_ms = if package_power_w.is_some() {
+            observe_held(
+                &mut self.power_interval_ms,
+                incoming.and_then(|s| s.power_interval_ms),
+                now,
+                reopen_until,
+            )
+        } else {
+            self.power_interval_ms = None;
+            None
+        };
+        let effective_clocks = observe_held(
+            &mut self.effective_clocks,
+            incoming.and_then(|s| s.effective_clocks.clone()),
+            now,
+            reopen_until,
+        );
+        let ccd1_temp_c = observe_held(
+            &mut self.ccd1_temp_c,
+            incoming.and_then(|s| s.ccd1_temp_c),
+            now,
+            reopen_until,
+        );
+        let ccd2_temp_c = observe_held(
+            &mut self.ccd2_temp_c,
+            incoming.and_then(|s| s.ccd2_temp_c),
+            now,
+            reopen_until,
+        );
+        let core_power_w = observe_held(
+            &mut self.core_power_w,
+            incoming.and_then(|s| s.core_power_w),
+            now,
+            reopen_until,
+        );
+        let soc_power_w = observe_held(
+            &mut self.soc_power_w,
+            incoming.and_then(|s| s.soc_power_w),
+            now,
+            reopen_until,
+        );
+        let vcore_v = observe_held(
+            &mut self.vcore_v,
+            incoming.and_then(|s| s.vcore_v),
+            now,
+            reopen_until,
+        );
+        let soc_v = observe_held(
+            &mut self.soc_v,
+            incoming.and_then(|s| s.soc_v),
+            now,
+            reopen_until,
+        );
+        let ppt_w = observe_held(
+            &mut self.ppt_w,
+            incoming.and_then(|s| s.ppt_w),
+            now,
+            reopen_until,
+        );
+        let ppt_limit_w = observe_held(
+            &mut self.ppt_limit_w,
+            incoming.and_then(|s| s.ppt_limit_w),
+            now,
+            reopen_until,
+        );
+        let tdc_a = observe_held(
+            &mut self.tdc_a,
+            incoming.and_then(|s| s.tdc_a),
+            now,
+            reopen_until,
+        );
+        let tdc_limit_a = observe_held(
+            &mut self.tdc_limit_a,
+            incoming.and_then(|s| s.tdc_limit_a),
+            now,
+            reopen_until,
+        );
+        let edc_a = observe_held(
+            &mut self.edc_a,
+            incoming.and_then(|s| s.edc_a),
+            now,
+            reopen_until,
+        );
+        let edc_limit_a = observe_held(
+            &mut self.edc_limit_a,
+            incoming.and_then(|s| s.edc_limit_a),
+            now,
+            reopen_until,
+        );
+        let thermal_limit_c = observe_held(
+            &mut self.thermal_limit_c,
+            incoming.and_then(|s| s.thermal_limit_c),
+            now,
+            reopen_until,
+        );
+        let has_any = temperature_c.is_some()
+            || package_power_w.is_some()
+            || effective_clocks.is_some()
+            || ccd1_temp_c.is_some()
+            || ccd2_temp_c.is_some()
+            || ppt_w.is_some();
+        has_any.then(|| glph_core::CpuHardwareSample {
+            schema: 1,
+            source: glph_core::CpuHardwareSource::PawnioAmdRapl,
+            temperature_kind: glph_core::CpuTemperatureKind::AmdTctl,
+            package_power_w,
+            temperature_c,
+            power_interval_ms,
+            effective_clocks,
+            ccd1_temp_c,
+            ccd2_temp_c,
+            core_power_w,
+            soc_power_w,
+            vcore_v,
+            soc_v,
+            ppt_w,
+            ppt_limit_w,
+            tdc_a,
+            tdc_limit_a,
+            edc_a,
+            edc_limit_a,
+            thermal_limit_c,
+            gpu_hotspot_temp_c: incoming.and_then(|s| s.gpu_hotspot_temp_c),
+            warnings: incoming.map_or_else(Vec::new, |s| s.warnings.clone()),
+        })
+    }
+}
+
+#[derive(Default)]
+struct GpuHold {
+    name: Option<Held<String>>,
+    temperature_c: Option<Held<i32>>,
+    temperature_exact_c: Option<Held<f32>>,
+    memory_temp_c: Option<Held<f32>>,
+    hotspot_temp_c: Option<Held<f32>>,
+    clock_mhz: Option<Held<u32>>,
+    memory_clock_mhz: Option<Held<u32>>,
+    voltage_mv: Option<Held<f32>>,
+    power_w: Option<Held<f64>>,
+    utilization_percent: Option<Held<u8>>,
+    memory_utilization_percent: Option<Held<u8>>,
+    vram_used_mb: Option<Held<u32>>,
+    vram_total_mb: Option<Held<u32>>,
+    pstate: Option<Held<u8>>,
+    throttle_reasons: Option<Held<u64>>,
+    pcie_gen: Option<Held<u8>>,
+    pcie_width: Option<Held<u8>>,
+    enforced_limit_w: Option<Held<f64>>,
+    default_limit_w: Option<Held<f64>>,
+    maximum_limit_w: Option<Held<f64>>,
+}
+
+impl GpuHold {
+    fn clear(&mut self) {
+        *self = Self::default();
+    }
+
+    fn merge(
+        &mut self,
+        incoming: Option<&glph_core::GpuSample>,
+        now: Instant,
+        reopen_until: Option<Instant>,
+    ) -> Option<glph_core::GpuSample> {
+        let name = observe_held(
+            &mut self.name,
+            incoming
+                .filter(|g| !g.name.is_empty())
+                .map(|g| g.name.clone()),
+            now,
+            reopen_until,
+        );
+        let temperature_c = observe_held(
+            &mut self.temperature_c,
+            incoming.and_then(|g| g.temperature_c),
+            now,
+            reopen_until,
+        );
+        let temperature_exact_c = observe_held(
+            &mut self.temperature_exact_c,
+            incoming.and_then(|g| g.temperature_exact_c),
+            now,
+            reopen_until,
+        );
+        let memory_temp_c = observe_held(
+            &mut self.memory_temp_c,
+            incoming.and_then(|g| g.memory_temp_c),
+            now,
+            reopen_until,
+        );
+        let hotspot_temp_c = observe_held(
+            &mut self.hotspot_temp_c,
+            incoming.and_then(|g| g.hotspot_temp_c),
+            now,
+            reopen_until,
+        );
+        let clock_mhz = observe_held(
+            &mut self.clock_mhz,
+            incoming.and_then(|g| g.clock_mhz),
+            now,
+            reopen_until,
+        );
+        let memory_clock_mhz = observe_held(
+            &mut self.memory_clock_mhz,
+            incoming.and_then(|g| g.memory_clock_mhz),
+            now,
+            reopen_until,
+        );
+        let voltage_mv = observe_held(
+            &mut self.voltage_mv,
+            incoming.and_then(|g| g.voltage_mv),
+            now,
+            reopen_until,
+        );
+        let power_w = observe_held(
+            &mut self.power_w,
+            incoming.and_then(|g| g.power_w),
+            now,
+            reopen_until,
+        );
+        let utilization_percent = observe_held(
+            &mut self.utilization_percent,
+            incoming.and_then(|g| g.utilization_percent),
+            now,
+            reopen_until,
+        );
+        let memory_utilization_percent = observe_held(
+            &mut self.memory_utilization_percent,
+            incoming.and_then(|g| g.memory_utilization_percent),
+            now,
+            reopen_until,
+        );
+        let vram_used_mb = observe_held(
+            &mut self.vram_used_mb,
+            incoming.and_then(|g| g.vram_used_mb),
+            now,
+            reopen_until,
+        );
+        let vram_total_mb = observe_held(
+            &mut self.vram_total_mb,
+            incoming.and_then(|g| g.vram_total_mb),
+            now,
+            reopen_until,
+        );
+        let pstate = observe_held(
+            &mut self.pstate,
+            incoming.and_then(|g| g.pstate),
+            now,
+            reopen_until,
+        );
+        let throttle_reasons = observe_held(
+            &mut self.throttle_reasons,
+            incoming.and_then(|g| g.throttle_reasons),
+            now,
+            reopen_until,
+        );
+        let pcie_gen = observe_held(
+            &mut self.pcie_gen,
+            incoming.and_then(|g| g.pcie_gen),
+            now,
+            reopen_until,
+        );
+        let pcie_width = observe_held(
+            &mut self.pcie_width,
+            incoming.and_then(|g| g.pcie_width),
+            now,
+            reopen_until,
+        );
+        let enforced_limit_w = observe_held(
+            &mut self.enforced_limit_w,
+            incoming.and_then(|g| g.enforced_limit_w),
+            now,
+            reopen_until,
+        );
+        let default_limit_w = observe_held(
+            &mut self.default_limit_w,
+            incoming.and_then(|g| g.default_limit_w),
+            now,
+            reopen_until,
+        );
+        let maximum_limit_w = observe_held(
+            &mut self.maximum_limit_w,
+            incoming.and_then(|g| g.maximum_limit_w),
+            now,
+            reopen_until,
+        );
+        let has_any = temperature_c.is_some()
+            || temperature_exact_c.is_some()
+            || power_w.is_some()
+            || clock_mhz.is_some();
+        has_any.then(|| glph_core::GpuSample {
+            name: name.unwrap_or_default(),
+            temperature_c,
+            temperature_exact_c,
+            memory_temp_c,
+            hotspot_temp_c,
+            clock_mhz,
+            memory_clock_mhz,
+            voltage_mv,
+            power_w,
+            utilization_percent,
+            memory_utilization_percent,
+            vram_used_mb,
+            vram_total_mb,
+            pstate,
+            throttle_reasons,
+            pcie_gen,
+            pcie_width,
+            enforced_limit_w,
+            default_limit_w,
+            maximum_limit_w,
+            warnings: incoming.map_or_else(Vec::new, |g| g.warnings.clone()),
+        })
+    }
+}
+
+#[derive(Default, Clone)]
+struct ServiceTelemetryReading {
+    chassis_temp_c: Option<u8>,
+    chassis_max_temp_c: Option<u8>,
+    cpu_fan_rpm: Option<u32>,
+    gpu_fan_rpm: Option<u32>,
+    cooling_state: Option<String>,
+}
+
+/// Non-blocking single-flight fetcher for `GLPHService` status + HP chassis IR
+/// and fan RPMs so `ui::worker` never stalls up to 3.5 s on Named Pipe or WMI I/O.
+struct AsyncServiceTelemetry {
+    latest: Arc<Mutex<ServiceTelemetryReading>>,
+    in_flight: Arc<AtomicBool>,
+    last_started: Option<Instant>,
+}
+
+impl AsyncServiceTelemetry {
+    fn new() -> Self {
+        Self {
+            latest: Arc::new(Mutex::new(ServiceTelemetryReading::default())),
+            in_flight: Arc::new(AtomicBool::new(false)),
+            last_started: None,
+        }
+    }
+
+    fn poll_nonblocking(&mut self, inventory: &glph_core::Inventory) -> ServiceTelemetryReading {
+        let due = self
+            .last_started
+            .is_none_or(|at| at.elapsed() >= SERVICE_TELEMETRY_POLL);
+        if due
+            && self
+                .in_flight
+                .compare_exchange(false, true, Ordering::AcqRel, Ordering::Relaxed)
+                .is_ok()
+        {
+            self.last_started = Some(Instant::now());
+            let latest = Arc::clone(&self.latest);
+            let in_flight = Arc::clone(&self.in_flight);
+            let inv = inventory.clone();
+            let _ = thread::Builder::new()
+                .name("glph-svc-telem".into())
+                .spawn(move || {
+                    crate::runtime_priority::configure_background_thread();
+                    let live = glph_platform::service_client::query_live_service_status()
+                        .ok()
+                        .flatten();
+                    let service_ir = live.as_ref().and_then(|st| st.ir_c);
+                    let mut cpu_fan_rpm = live.as_ref().and_then(|st| st.cpu_fan_rpm);
+                    let mut gpu_fan_rpm = live.as_ref().and_then(|st| st.gpu_fan_rpm);
+                    let cooling_state = live.as_ref().map(|st| st.cooling_state.clone());
+                    let chassis_c = service_ir
+                        .or_else(|| glph_platform::read_hp_surface_temp_c(&inv))
+                        .or_else(|| {
+                            glph_platform::profile_store::ProfileStore::user_data()
+                                .ok()
+                                .and_then(|store| store.fan_status().ok().flatten())
+                                .and_then(|v| v.get("ir_c").and_then(|n| n.as_u64()))
+                                .and_then(|n| u8::try_from(n).ok())
+                        });
+                    if cpu_fan_rpm.is_none()
+                        && gpu_fan_rpm.is_none()
+                        && inv.hp_bios_interface_present
+                        && let Ok(report) = glph_platform::read_hp_fans(&inv)
+                    {
+                        cpu_fan_rpm = report.speeds.cpu_rpm;
+                        gpu_fan_rpm = report.speeds.gpu_rpm;
+                    }
+                    let chassis_max_temp_c = chassis_c.map(|_| {
+                        glph_platform::profile_store::ProfileStore::user_data()
+                            .ok()
+                            .and_then(|store| store.chassis_max_temp_c().ok().flatten())
+                            .unwrap_or(glph_core::fan::IR_EMERGENCY_C)
+                    });
+                    if let Ok(mut guard) = latest.lock() {
+                        *guard = ServiceTelemetryReading {
+                            chassis_temp_c: chassis_c,
+                            chassis_max_temp_c,
+                            cpu_fan_rpm,
+                            gpu_fan_rpm,
+                            cooling_state,
+                        };
+                    }
+                    in_flight.store(false, Ordering::Release);
+                });
+        }
+        self.latest
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+    }
+}
+
 // One long-lived thread owns telemetry and the battery switch; its inputs are
 // the shared channels the window procedures already hold.
 #[allow(clippy::too_many_arguments)]
@@ -709,19 +1207,26 @@ pub(crate) fn worker(
     let mut hardware: Option<crate::cpu_sensor_bridge::CpuSensorBridge> = None;
     let mut reopen_at = Instant::now();
     let mut gpu_failures = 0u32;
-    let mut last_good_gpu: Option<(glph_core::GpuSample, Instant)> = None;
-    let mut gpu_transient_streak = 0u32;
+    let mut gpu_hold = GpuHold::default();
+    let mut gpu_asleep_streak = 0u32;
     let mut cpu_reopen_at = Instant::now();
     let mut cpu_failures = 0u32;
     let mut cpu_was_active = false;
     let mut cpu_recoverable_streak = 0u32;
-    let mut last_good_cpu_hw: Option<glph_core::CpuHardwareSample> = None;
+    let mut cpu_hw_hold = CpuHwHold::default();
+    let mut cpu_busy_hold: Option<Held<f64>> = None;
+    let mut chassis_hold: Option<Held<u8>> = None;
+    let mut cpu_fan_hold: Option<Held<u32>> = None;
+    let mut gpu_fan_hold: Option<Held<u32>> = None;
+    let mut svc_telemetry = AsyncServiceTelemetry::new();
+    let mut paused_since: Option<Instant> = (!visible).then(Instant::now);
+    let mut pending_history_gap = false;
+    let mut reopen_grace_until: Option<Instant> = None;
     let initial_poll_ms = glph_platform::profile_store::ProfileStore::user_data()
         .and_then(|store| store.app_settings())
         .map(|s| s.telemetry_poll_ms)
         .unwrap_or(glph_core::app_settings::TELEMETRY_POLL_DEFAULT_MS);
     crate::telemetry_worker::set_live_poll_interval_ms(initial_poll_ms);
-    let mut last_chassis_poll: Option<Instant> = None;
     // Startup check of the battery switch (a crash or restart on battery).
     let mut evaluate_at = Some(Instant::now() + glph_core::battery::debounce(ac));
     // Failed automatic switches since the last power event.
@@ -740,7 +1245,16 @@ pub(crate) fn worker(
         let power_at_start = *power.lock().unwrap_or_else(|e| e.into_inner());
         let mut suspended = !power_at_start.active();
         if visible && !suspended {
-            snapshot.cpu = Some(cpu.get_or_insert_with(glph_platform::Cpu::new).sample());
+            let tick_now = Instant::now();
+            snapshot.telemetry_paused = false;
+            let mut cpu_sample = cpu.get_or_insert_with(glph_platform::Cpu::new).sample();
+            cpu_sample.busy_percent = observe_held(
+                &mut cpu_busy_hold,
+                cpu_sample.busy_percent,
+                tick_now,
+                reopen_grace_until,
+            );
+            snapshot.cpu = Some(cpu_sample);
             if let Some(reader) = hardware.as_mut() {
                 let result = reader.sample_classified();
                 if *power.lock().unwrap_or_else(|e| e.into_inner()) != power_at_start {
@@ -750,7 +1264,8 @@ pub(crate) fn worker(
                     // baselines; never publish an interval across the transition.
                     cpu = None;
                     snapshot.cpu = None;
-                    last_good_cpu_hw = None;
+                    cpu_hw_hold.clear();
+                    cpu_busy_hold = None;
                     cpu_recoverable_streak = 0;
                     match reader.pause() {
                         Ok(()) => snapshot.cpu_hardware_status = CpuHardwareStatus::Paused,
@@ -775,33 +1290,33 @@ pub(crate) fn worker(
                             cpu_failures = 0;
                             cpu_recoverable_streak = 0;
                             cpu_was_active = true;
-                            last_good_cpu_hw = Some(readout.clone());
+                            let merged = cpu_hw_hold
+                                .merge(Some(&readout), tick_now, reopen_grace_until)
+                                .unwrap_or(readout);
                             if let Some(cpu) = snapshot.cpu.as_mut() {
-                                cpu.package_power_w = readout.package_power_w;
-                                cpu.temperature_c = readout.temperature_c;
-                                cpu.warnings.extend(readout.warnings.clone());
-                                cpu.hardware = Some(readout);
+                                cpu.package_power_w = merged.package_power_w;
+                                cpu.temperature_c = merged.temperature_c;
+                                cpu.warnings.extend(merged.warnings.clone());
+                                cpu.hardware = Some(merged);
                             }
                             snapshot.cpu_hardware_status = CpuHardwareStatus::Active;
                         }
                         Err(crate::cpu_sensor_bridge::SampleError::Recoverable(error)) => {
                             // Keep the elevated child alive; `CpuSensorBridge`
                             // cleared `prepared = false` so the next tick
-                            // re-prepares cleanly. Hold last good values for up
-                            // to 2 ticks to avoid `—` flicker on brief PCI lock
-                            // contention.
+                            // re-prepares cleanly. Hold last good metrics across
+                            // the grace window (`max(3 ticks, 4s)`) for zero flicker.
                             cpu_recoverable_streak = cpu_recoverable_streak.saturating_add(1);
-                            if cpu_recoverable_streak <= 2
-                                && let Some(prev) = last_good_cpu_hw.as_ref()
+                            if let Some(held) =
+                                cpu_hw_hold.merge(None, tick_now, reopen_grace_until)
                             {
                                 if let Some(cpu) = snapshot.cpu.as_mut() {
-                                    cpu.package_power_w = prev.package_power_w;
-                                    cpu.temperature_c = prev.temperature_c;
-                                    cpu.hardware = Some(prev.clone());
+                                    cpu.package_power_w = held.package_power_w;
+                                    cpu.temperature_c = held.temperature_c;
+                                    cpu.hardware = Some(held);
                                 }
                                 snapshot.cpu_hardware_status = CpuHardwareStatus::Active;
                             } else {
-                                last_good_cpu_hw = None;
                                 if cpu_recoverable_streak >= 5 {
                                     hardware = None;
                                     cpu_recoverable_streak = 0;
@@ -821,14 +1336,27 @@ pub(crate) fn worker(
                         }
                         Err(crate::cpu_sensor_bridge::SampleError::Transport(error)) => {
                             hardware = None;
-                            last_good_cpu_hw = None;
                             cpu_recoverable_streak = 0;
-                            cpu_failed(&mut snapshot, error.clone());
-                            if should_auto_restart_cpu(
+                            let will_restart = should_auto_restart_cpu(
                                 &error,
                                 crate::single_instance::elevated(),
                                 cpu_was_active,
-                            ) {
+                            );
+                            if will_restart
+                                && let Some(held) =
+                                    cpu_hw_hold.merge(None, tick_now, reopen_grace_until)
+                            {
+                                if let Some(cpu) = snapshot.cpu.as_mut() {
+                                    cpu.package_power_w = held.package_power_w;
+                                    cpu.temperature_c = held.temperature_c;
+                                    cpu.hardware = Some(held);
+                                }
+                                snapshot.cpu_hardware_status = CpuHardwareStatus::Active;
+                            } else {
+                                cpu_hw_hold.clear();
+                                cpu_failed(&mut snapshot, error.clone());
+                            }
+                            if will_restart {
                                 cpu_failures = cpu_failures.saturating_add(1);
                                 cpu_reopen_at = Instant::now()
                                     + crate::telemetry_worker::retry_backoff(cpu_failures);
@@ -837,134 +1365,143 @@ pub(crate) fn worker(
                         }
                     }
                 }
+            } else if let Some(held) = cpu_hw_hold.merge(None, tick_now, reopen_grace_until) {
+                if let Some(cpu) = snapshot.cpu.as_mut() {
+                    cpu.package_power_w = held.package_power_w;
+                    cpu.temperature_c = held.temperature_c;
+                    cpu.hardware = Some(held);
+                }
+                snapshot.cpu_hardware_status = CpuHardwareStatus::Active;
             }
-        } else {
-            cpu = None;
-            snapshot.cpu = None;
-            last_good_cpu_hw = None;
-            cpu_recoverable_streak = 0;
-        }
-        suspended = !power.lock().unwrap_or_else(|e| e.into_inner()).active();
-        // Refresh AC/battery power status BEFORE checking whether to touch the
-        // dGPU so unplugging the charger never triggers one stale NVML wakeup.
-        snapshot.power = glph_platform::power_status();
-        // On battery NVML/NVAPI queries would wake a sleeping dGPU from D3cold
-        // (several watts); GPU telemetry pauses until the charger returns.
-        let on_battery = snapshot.power.ac_connected == Some(false);
-        // The same on AC in hybrid mode: the device tree tells without a
-        // driver query whether the dGPU has powered down.
-        let gpu_asleep = visible && !suspended && glph_platform::nvidia_gpu_awake() == Some(false);
-        let gpu_paused = glph_platform::ControlLease::gpu_pause_active();
-        if visible && !suspended && (on_battery || gpu_asleep) {
-            nvidia = None;
-            snapshot.gpu = None;
-            last_good_gpu = None;
-            gpu_transient_streak = 0;
-            snapshot.warnings = vec![
-                t(if gpu_asleep {
-                    "warning.gpu_asleep"
+            suspended = !power.lock().unwrap_or_else(|e| e.into_inner()).active();
+            // Refresh AC/battery power status BEFORE checking whether to touch the
+            // dGPU so unplugging the charger never triggers one stale NVML wakeup.
+            snapshot.power = glph_platform::power_status();
+            // On battery NVML/NVAPI queries would wake a sleeping dGPU from D3cold
+            // (several watts); GPU telemetry pauses until the charger returns.
+            let on_battery = snapshot.power.ac_connected == Some(false);
+            // The same on AC in hybrid mode: confirm D3cold across 2 consecutive
+            // checks so a momentary D0/D3 transition never flashes `—`.
+            let raw_gpu_asleep = !suspended && glph_platform::nvidia_gpu_awake() == Some(false);
+            if raw_gpu_asleep {
+                gpu_asleep_streak = gpu_asleep_streak.saturating_add(1);
+            } else {
+                gpu_asleep_streak = 0;
+            }
+            let gpu_asleep = gpu_asleep_streak >= 2;
+            let gpu_paused = glph_platform::ControlLease::gpu_pause_active();
+            if !suspended && (on_battery || gpu_asleep) {
+                nvidia = None;
+                gpu_hold.clear();
+                snapshot.gpu = None;
+                snapshot.gpu_asleep = true;
+                snapshot.warnings = vec![
+                    t(if gpu_asleep {
+                        "warning.gpu_asleep"
+                    } else {
+                        "warning.gpu_paused_battery"
+                    })
+                    .into(),
+                ];
+            } else if !suspended && (raw_gpu_asleep || gpu_paused) {
+                // Release driver handles cleanly while a foreground PnP/TGP write
+                // runs or on the first D3cold check; hold last good GPU values
+                // across the grace window so transient pauses never flash `—`.
+                nvidia = None;
+                snapshot.gpu_asleep = false;
+                snapshot.gpu = gpu_hold.merge(None, tick_now, reopen_grace_until);
+            } else if !suspended && Instant::now() >= reopen_at {
+                snapshot.gpu_asleep = false;
+                let worker = nvidia.get_or_insert_with(crate::telemetry_worker::GpuTelemetry::new);
+                let sample = worker.sample();
+                snapshot.warnings = worker.warnings().to_vec();
+                if let Some(mut s) = sample {
+                    if s.hotspot_temp_c.is_none() {
+                        s.hotspot_temp_c = snapshot
+                            .cpu
+                            .as_ref()
+                            .and_then(|c| c.hardware.as_ref())
+                            .and_then(|h| h.gpu_hotspot_temp_c);
+                    }
+                    gpu_failures = 0;
+                    snapshot.gpu = gpu_hold.merge(Some(&s), tick_now, reopen_grace_until);
+                } else if worker.needs_reconnect() {
+                    // Do not reuse lost handles. Short bounded backoff (1s..10s)
+                    // while holding last good metrics across the grace window.
+                    gpu_failures = gpu_failures.saturating_add(1);
+                    reopen_at =
+                        Instant::now() + crate::telemetry_worker::retry_backoff(gpu_failures);
+                    snapshot.gpu = gpu_hold.merge(None, tick_now, reopen_grace_until);
+                    if snapshot.gpu.is_none() {
+                        snapshot.warnings.push(t("warning.nvidia_lost").into());
+                    }
                 } else {
-                    "warning.gpu_paused_battery"
-                })
-                .into(),
-            ];
-        } else if visible && !suspended && gpu_paused {
-            // Release driver handles cleanly while a foreground PnP/TGP write runs.
-            nvidia = None;
-            gpu_transient_streak = gpu_transient_streak.saturating_add(1);
-            if gpu_transient_streak <= 2
-                && let Some((prev, at)) = last_good_gpu.as_ref()
-                && at.elapsed() <= Duration::from_secs(6)
-            {
-                snapshot.gpu = Some(prev.clone());
-            } else {
-                snapshot.gpu = None;
-                last_good_gpu = None;
+                    snapshot.gpu = gpu_hold.merge(None, tick_now, reopen_grace_until);
+                }
+            } else if !suspended {
+                snapshot.gpu_asleep = false;
+                snapshot.gpu = gpu_hold.merge(None, tick_now, reopen_grace_until);
             }
-        } else if visible && !suspended && Instant::now() >= reopen_at {
-            let worker = nvidia.get_or_insert_with(crate::telemetry_worker::GpuTelemetry::new);
-            let sample = worker.sample();
-            snapshot.warnings = worker.warnings().to_vec();
-            if let Some(s) = sample {
-                gpu_failures = 0;
-                gpu_transient_streak = 0;
-                last_good_gpu = Some((s.clone(), Instant::now()));
-                snapshot.gpu = Some(s);
-            } else if worker.last_was_transient_busy()
-                && gpu_transient_streak < 2
-                && let Some((prev, at)) = last_good_gpu.as_ref()
-                && at.elapsed() <= Duration::from_secs(6)
-            {
-                gpu_transient_streak = gpu_transient_streak.saturating_add(1);
-                snapshot.gpu = Some(prev.clone());
-            } else if worker.needs_reconnect() {
-                // Do not reuse lost handles. Short bounded backoff (1s..10s).
-                gpu_failures = gpu_failures.saturating_add(1);
-                reopen_at = Instant::now() + crate::telemetry_worker::retry_backoff(gpu_failures);
-                snapshot.gpu = None;
-                last_good_gpu = None;
-                snapshot.warnings.push(t("warning.nvidia_lost").into());
-            } else {
-                snapshot.gpu = None;
+            if nvidia.as_ref().is_some_and(|api| api.needs_reconnect()) {
+                nvidia = None;
             }
-        } else if visible && !suspended {
-            snapshot.gpu = None;
+            let current_power = *power.lock().unwrap_or_else(|e| e.into_inner());
+            suspended = !current_power.active();
+            if current_power != power_at_start || suspended {
+                snapshot.cpu = None;
+                snapshot.gpu = None;
+                gpu_hold.clear();
+                cpu_hw_hold.clear();
+                cpu_busy_hold = None;
+                cpu = None;
+                nvidia = None;
+            } else {
+                snapshot.cpu_reader_pid = hardware.as_ref().map(|r| r.process_id());
+                let svc = svc_telemetry.poll_nonblocking(&snapshot.inventory);
+                snapshot.chassis_temp_c = observe_held(
+                    &mut chassis_hold,
+                    svc.chassis_temp_c,
+                    tick_now,
+                    reopen_grace_until,
+                );
+                snapshot.chassis_max_temp_c = svc
+                    .chassis_max_temp_c
+                    .or_else(|| snapshot.chassis_temp_c.and(snapshot.chassis_max_temp_c));
+                snapshot.cpu_fan_rpm = observe_held(
+                    &mut cpu_fan_hold,
+                    svc.cpu_fan_rpm,
+                    tick_now,
+                    reopen_grace_until,
+                );
+                snapshot.gpu_fan_rpm = observe_held(
+                    &mut gpu_fan_hold,
+                    svc.gpu_fan_rpm,
+                    tick_now,
+                    reopen_grace_until,
+                );
+                if svc.cooling_state.is_some() {
+                    snapshot.cooling_state = svc.cooling_state;
+                }
+                snapshot.history_gap = std::mem::take(&mut pending_history_gap);
+                publish(&snapshot);
+                snapshot.history_gap = false;
+            }
         } else {
-            // Release driver sessions and stop sensor polling while hidden/asleep.
-            nvidia = None;
-            snapshot.gpu = None;
-            last_good_gpu = None;
-            gpu_transient_streak = 0;
-        }
-        if nvidia.as_ref().is_some_and(|api| api.needs_reconnect()) {
-            nvidia = None;
-        }
-        let current_power = *power.lock().unwrap_or_else(|e| e.into_inner());
-        suspended = !current_power.active();
-        if current_power != power_at_start || suspended {
-            snapshot.cpu = None;
-            snapshot.gpu = None;
-            last_good_gpu = None;
-            last_good_cpu_hw = None;
+            // Zero-telemetry-in-tray / standby: drop all sensor handles, do NOT
+            // call `power_status()`, do NOT wipe `snapshot`, and do NOT publish
+            // blank snapshots to the UI!
             cpu = None;
             nvidia = None;
-        }
-        snapshot.cpu_reader_pid = hardware.as_ref().map(|r| r.process_id());
-        if visible && !suspended {
-            let poll_due =
-                last_chassis_poll.is_none_or(|at| at.elapsed() >= Duration::from_secs(8));
-            if poll_due {
-                last_chassis_poll = Some(Instant::now());
-                // Prefer the live IR sensor reading already sampled by the
-                // Session-0 service to avoid redundant ACPI WMI calls.
-                let service_ir = glph_platform::service_client::query_live_service_status()
-                    .ok()
-                    .flatten()
-                    .and_then(|st| st.ir_c);
-                let chassis_c = service_ir
-                    .or_else(|| glph_platform::read_hp_surface_temp_c(&snapshot.inventory))
-                    .or_else(|| {
-                        glph_platform::profile_store::ProfileStore::user_data()
-                            .ok()
-                            .and_then(|store| store.fan_status().ok().flatten())
-                            .and_then(|v| v.get("ir_c").and_then(|n| n.as_u64()))
-                            .and_then(|n| u8::try_from(n).ok())
-                    });
-                snapshot.chassis_temp_c = chassis_c;
-                snapshot.chassis_max_temp_c = chassis_c.map(|_| {
-                    glph_platform::profile_store::ProfileStore::user_data()
-                        .ok()
-                        .and_then(|store| store.chassis_max_temp_c().ok().flatten())
-                        .unwrap_or(glph_core::fan::IR_EMERGENCY_C)
-                });
+            gpu_asleep_streak = 0;
+            paused_since.get_or_insert_with(Instant::now);
+            snapshot.telemetry_paused = true;
+            if suspended {
+                cpu_hw_hold.clear();
+                cpu_busy_hold = None;
+                gpu_hold.clear();
             }
-        } else {
-            last_chassis_poll = None;
-            snapshot.chassis_temp_c = None;
-            snapshot.chassis_max_temp_c = None;
         }
-        publish(&snapshot);
-        if snapshot.power.ac_connected != ac {
+        if visible && !suspended && snapshot.power.ac_connected != ac {
             ac = snapshot.power.ac_connected;
             evaluate_at = Some(Instant::now() + glph_core::battery::debounce(ac));
             retries = 0;
@@ -1004,14 +1541,20 @@ pub(crate) fn worker(
             && Instant::now() >= cpu_reopen_at
         {
             start_cpu_reader = false;
-            snapshot.cpu_hardware_status = CpuHardwareStatus::Starting;
-            publish(&snapshot);
+            if snapshot
+                .cpu
+                .as_ref()
+                .and_then(|c| c.hardware.as_ref())
+                .is_none()
+            {
+                snapshot.cpu_hardware_status = CpuHardwareStatus::Starting;
+                publish(&snapshot);
+            }
             match crate::cpu_sensor_bridge::CpuSensorBridge::start() {
                 Ok(reader) => {
                     hardware = Some(reader);
                     cpu_failures = 0;
                     cpu_recoverable_streak = 0;
-                    cpu = None;
                     continue;
                 }
                 Err(e) => {
@@ -1033,15 +1576,16 @@ pub(crate) fn worker(
         }
         let poll_interval =
             Duration::from_millis(u64::from(crate::telemetry_worker::live_poll_interval_ms()));
-        // Fast 300 ms warmup tick right after baseline creation so initial CPU
+        // Fast 250 ms warmup tick right after baseline creation so initial CPU
         // utilization / package power appear immediately even at 3 s / 5 s poll.
         let needs_warmup = visible
             && !suspended
-            && snapshot.cpu.as_ref().is_some_and(|c| {
-                c.busy_percent.is_none()
-                    || (matches!(snapshot.cpu_hardware_status, CpuHardwareStatus::Active)
-                        && c.package_power_w.is_none())
-            });
+            && (reopen_grace_until.is_some_and(|until| Instant::now() < until)
+                || snapshot.cpu.as_ref().is_some_and(|c| {
+                    c.busy_percent.is_none()
+                        || (matches!(snapshot.cpu_hardware_status, CpuHardwareStatus::Active)
+                            && c.package_power_w.is_none())
+                }));
         let reconnect_at = if visible && !suspended {
             [
                 (start_cpu_reader && hardware.is_none()).then_some(cpu_reopen_at),
@@ -1061,7 +1605,7 @@ pub(crate) fn worker(
         let request = if (visible && !suspended) || wait.is_some() {
             let limit = if visible && !suspended {
                 if needs_warmup {
-                    Duration::from_millis(300).min(poll_interval)
+                    Duration::from_millis(250).min(poll_interval)
                 } else {
                     poll_interval
                 }
@@ -1083,10 +1627,17 @@ pub(crate) fn worker(
         match request {
             Some(Request::Stop) => break,
             Some(Request::Visibility(value)) => {
+                let was_visible = visible;
                 visible = value;
-                if value {
+                if value && !was_visible {
+                    if paused_since.take().is_some() {
+                        pending_history_gap = true;
+                        reopen_grace_until = Some(Instant::now() + REOPEN_GRACE_DURATION);
+                    }
                     reopen_at = Instant::now();
                     cpu_reopen_at = Instant::now();
+                } else if !value {
+                    paused_since.get_or_insert_with(Instant::now);
                 }
             }
             Some(Request::PollInterval(ms)) => {
@@ -1101,14 +1652,14 @@ pub(crate) fn worker(
                 nvidia = None;
                 gpu_failures = 0;
                 reopen_at = Instant::now();
+                reopen_grace_until = Some(Instant::now() + REOPEN_GRACE_DURATION);
             }
             Some(Request::Power) => {
                 // Resume or source change: debounced level check (Windows may
                 // not report a plug change made during sleep).
-                evaluate_at = Some(
-                    Instant::now()
-                        + glph_core::battery::debounce(glph_platform::power_status().ac_connected),
-                );
+                let current_ac = glph_platform::power_status().ac_connected;
+                ac = current_ac;
+                evaluate_at = Some(Instant::now() + glph_core::battery::debounce(current_ac));
                 retries = 0;
                 cpu = None;
                 nvidia = None;
@@ -1130,7 +1681,13 @@ pub(crate) fn worker(
             && (!visible || suspended || reset_hardware)
         {
             match reader.pause() {
-                Ok(()) => snapshot.cpu_hardware_status = CpuHardwareStatus::Paused,
+                Ok(()) => {
+                    if !visible || suspended {
+                        // Keep status quiet while hidden so UI never flashes on resume.
+                    } else {
+                        snapshot.cpu_hardware_status = CpuHardwareStatus::Paused;
+                    }
+                }
                 Err(e) => {
                     hardware = None;
                     cpu_failed(&mut snapshot, e.clone());
@@ -1949,19 +2506,15 @@ mod tests {
 
     #[test]
     fn measured_cpu_clocks_come_only_from_hardware_and_hide_after_pause() {
-        use glph_core::{CpuHardwareSample, CpuHardwareSource, CpuTemperatureKind, cpu::*};
+        use glph_core::{CpuHardwareSample, cpu::*};
         let mut snapshot = Snapshot {
             cpu: Some(glph_core::CpuSample {
                 busy_percent: Some(12.5),
                 hardware: Some(CpuHardwareSample {
-                    schema: 1,
-                    source: CpuHardwareSource::PawnioAmdRapl,
-                    temperature_kind: CpuTemperatureKind::AmdTctl,
                     package_power_w: Some(35.0),
                     temperature_c: Some(55.0),
                     power_interval_ms: Some(1100),
-                    effective_clocks: None,
-                    warnings: vec![],
+                    ..Default::default()
                 }),
                 ..Default::default()
             }),
@@ -2052,5 +2605,60 @@ mod tests {
             true,
             true
         ));
+    }
+
+    #[test]
+    fn stale_hold_prevents_transient_blank_flicker_and_expires_cleanly() {
+        let t0 = Instant::now();
+        let mut cpu_hold = CpuHwHold::default();
+        let full = glph_core::CpuHardwareSample {
+            temperature_c: Some(68.0),
+            package_power_w: Some(45.0),
+            power_interval_ms: Some(1000),
+            ccd1_temp_c: Some(64.5),
+            ..Default::default()
+        };
+        let first = cpu_hold.merge(Some(&full), t0, None).unwrap();
+        assert_eq!(first.temperature_c, Some(68.0));
+        assert_eq!(first.package_power_w, Some(45.0));
+
+        // Recovery tick has Tctl but missing RAPL baseline -> previous power is held!
+        let recovery = glph_core::CpuHardwareSample {
+            temperature_c: Some(70.0),
+            package_power_w: None,
+            power_interval_ms: None,
+            ..Default::default()
+        };
+        let merged = cpu_hold
+            .merge(Some(&recovery), t0 + Duration::from_millis(500), None)
+            .unwrap();
+        assert_eq!(merged.temperature_c, Some(70.0));
+        assert_eq!(merged.package_power_w, Some(45.0));
+        assert_eq!(merged.ccd1_temp_c, Some(64.5));
+
+        // GPU transient disconnect holds across grace window, then expires after > 4s & > 3 ticks.
+        let mut gpu_hold = GpuHold::default();
+        let g = glph_core::GpuSample {
+            name: "RTX 5070 Laptop GPU".into(),
+            temperature_c: Some(52),
+            temperature_exact_c: Some(51.7),
+            memory_temp_c: Some(56.0),
+            power_w: Some(34.5),
+            ..Default::default()
+        };
+        assert!(gpu_hold.merge(Some(&g), t0, None).is_some());
+        for i in 1..=3u64 {
+            let held = gpu_hold
+                .merge(None, t0 + Duration::from_millis(i * 500), None)
+                .unwrap();
+            assert_eq!(held.temperature_c, Some(52));
+            assert_eq!(held.memory_temp_c, Some(56.0));
+        }
+        // After 4+ seconds and > 3 missed ticks, stale value clears cleanly.
+        assert!(
+            gpu_hold
+                .merge(None, t0 + Duration::from_secs(5), None)
+                .is_none()
+        );
     }
 }

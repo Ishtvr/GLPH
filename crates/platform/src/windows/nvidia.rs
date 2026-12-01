@@ -13,12 +13,17 @@ type Query = unsafe extern "C" fn(u32) -> *mut c_void;
 type EnumGpus = unsafe extern "C" fn(*mut Handle, *mut u32) -> i32;
 type NameFn = unsafe extern "C" fn(Handle, *mut c_char) -> i32;
 type ThermalFn = unsafe extern "C" fn(Handle, u32, *mut Thermal) -> i32;
+type ThermalSensorsFn = unsafe extern "C" fn(Handle, *mut ThermalSensorsV2) -> i32;
+type VoltRailsFn = unsafe extern "C" fn(Handle, *mut VoltRailsStatusV1) -> i32;
+type BusIdFn = unsafe extern "C" fn(Handle, *mut u32) -> i32;
 type ClockFn = unsafe extern "C" fn(Handle, *mut Clocks) -> i32;
 type NvmlDevice = unsafe extern "C" fn(u32, *mut Handle) -> i32;
 type NvmlName = unsafe extern "C" fn(Handle, *mut c_char, u32) -> i32;
 type NvmlValue = unsafe extern "C" fn(Handle, *mut u32) -> i32;
+type NvmlU64Value = unsafe extern "C" fn(Handle, *mut u64) -> i32;
 type NvmlLimits = unsafe extern "C" fn(Handle, *mut u32, *mut u32) -> i32;
 type NvmlUtilizationFn = unsafe extern "C" fn(Handle, *mut NvmlUtilization) -> i32;
+type NvmlMemoryFn = unsafe extern "C" fn(Handle, *mut NvmlMemory) -> i32;
 type NvmlIndexedValueFn = unsafe extern "C" fn(Handle, i32, *mut u32) -> i32;
 
 /// Public NVML `nvmlUtilization_t` C layout (8 bytes, align 4).
@@ -27,6 +32,15 @@ type NvmlIndexedValueFn = unsafe extern "C" fn(Handle, i32, *mut u32) -> i32;
 struct NvmlUtilization {
     gpu: u32,
     memory: u32,
+}
+
+/// Public NVML `nvmlMemory_t` C layout (24 bytes, align 8).
+#[repr(C)]
+#[derive(Default, Clone, Copy)]
+struct NvmlMemory {
+    total: u64,
+    free: u64,
+    used: u64,
 }
 
 #[repr(C)]
@@ -44,6 +58,126 @@ struct Thermal {
     version: u32,
     count: u32,
     sensors: [Sensor; 3],
+}
+/// NVAPI `0x65FE3AAD` (`NvAPI_GPU_ThermalGetSensors` v2, 168 bytes).
+/// Fixed-point 1/256 °C per sensor bit; `0xFF00` (255.0 °C) is an unsupported sentinel.
+#[repr(C)]
+struct ThermalSensorsV2 {
+    version: u32,
+    mask: u32,
+    reserved: [u32; 8],
+    temperatures: [i32; 32],
+}
+impl Default for ThermalSensorsV2 {
+    fn default() -> Self {
+        Self {
+            version: size_of::<Self>() as u32 | (2 << 16),
+            mask: 0,
+            reserved: [0; 8],
+            temperatures: [0; 32],
+        }
+    }
+}
+/// NVAPI `0x465F9BCF` (`NvAPI_GPU_PerfClientVoltRailsGetStatus` v1, 76 bytes).
+#[repr(C)]
+struct VoltRailsStatusV1 {
+    version: u32,
+    flags: u32,
+    reserved: [u32; 8],
+    voltage_uv: u32,
+    reserved2: [u32; 8],
+}
+impl Default for VoltRailsStatusV1 {
+    fn default() -> Self {
+        Self {
+            version: size_of::<Self>() as u32 | (1 << 16),
+            flags: 0,
+            reserved: [0; 8],
+            voltage_uv: 0,
+            reserved2: [0; 8],
+        }
+    }
+}
+
+/// Decodes a 1/256 °C fixed-point NVAPI `0x65FE3AAD` temperature, filtering
+/// out `0xFF00` (`255.0 °C` Blackwell unsupported sentinel) and implausible values.
+fn decode_nvapi_thermal_c(raw: i32) -> Option<f32> {
+    if raw <= 0 || raw >= 0xFA00 {
+        return None;
+    }
+    let temp = raw as f32 / 256.0;
+    (1.0..=150.0).contains(&temp).then_some(temp)
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ThermalSensorLayout {
+    Blackwell,
+    Ada,
+    Legacy,
+}
+
+fn classify_thermal_layout(gpu_name: &str) -> ThermalSensorLayout {
+    let lower = gpu_name.to_ascii_lowercase();
+    if lower.contains("rtx 50") || lower.contains("blackwell") {
+        ThermalSensorLayout::Blackwell
+    } else if lower.contains("rtx 40") || lower.contains("ada") {
+        ThermalSensorLayout::Ada
+    } else {
+        ThermalSensorLayout::Legacy
+    }
+}
+
+/// Extracts `(temperature_exact_c, hotspot_temp_c, memory_temp_c)` from the
+/// NVAPI `0x65FE3AAD` v2 sensor array according to GPU architecture:
+/// - Blackwell (RTX 50 / RTX PRO Blackwell): `[1]` = exact core, `[2]` = GDDR7 memory;
+///   hotspot is omitted by NVIDIA from NVAPI (`[0] == 0xFF00`) and read via PawnIO `Nvidia.bin`.
+/// - Ada (RTX 40): `[0]` = exact core, `[1]` = hotspot, `[7]` = memory junction.
+/// - Turing/Ampere (RTX 20/30 & older): `[0]` = exact core, `[1]` = hotspot, `[9]` = memory junction.
+fn extract_nvapi_thermal_sensors(
+    layout: ThermalSensorLayout,
+    temps: &[i32; 32],
+) -> (Option<f32>, Option<f32>, Option<f32>) {
+    match layout {
+        ThermalSensorLayout::Blackwell => (
+            decode_nvapi_thermal_c(temps[1]),
+            None,
+            decode_nvapi_thermal_c(temps[2]),
+        ),
+        ThermalSensorLayout::Ada => (
+            decode_nvapi_thermal_c(temps[0]),
+            decode_nvapi_thermal_c(temps[1]),
+            decode_nvapi_thermal_c(temps[7]),
+        ),
+        ThermalSensorLayout::Legacy => (
+            decode_nvapi_thermal_c(temps[0]),
+            decode_nvapi_thermal_c(temps[1]),
+            decode_nvapi_thermal_c(temps[9]),
+        ),
+    }
+}
+
+/// Probes the highest contiguous sensor bitmask supported by `NvAPI_GPU_ThermalGetSensors`
+/// (`0x65FE3AAD`), matching LibreHardwareMonitor so Ada (bit 7) and Ampere/Turing (bit 9)
+/// thermal channels are queried without returning an error.
+unsafe fn probe_thermal_sensors_mask(getter: ThermalSensorsFn, gpu: Handle) -> u32 {
+    let mut supported_bits = 0u32;
+    for bit in 0..32u32 {
+        let mut ts = ThermalSensorsV2 {
+            mask: 1u32 << bit,
+            ..Default::default()
+        };
+        // SAFETY: Live single-GPU handle and initialized versioned repr(C) struct.
+        if unsafe { getter(gpu, &mut ts) } == 0 {
+            supported_bits = bit + 1;
+            continue;
+        }
+        break;
+    }
+    match supported_bits {
+        0 => 0,
+        32 => u32::MAX,
+        n => (1u32 << n) - 1,
+    }
 }
 #[repr(C)]
 #[derive(Default, Clone, Copy)]
@@ -93,7 +227,12 @@ struct Nvapi {
     unload: StatusFn,
     gpu: Handle,
     name: String,
+    pci_bdf: Option<(u8, u8, u8)>,
+    thermal_layout: ThermalSensorLayout,
+    thermal_sensors_mask: u32,
     thermal: ThermalFn,
+    thermal_sensors: Option<ThermalSensorsFn>,
+    volt_rails: Option<VoltRailsFn>,
     clocks: ClockFn,
 }
 impl Nvapi {
@@ -117,7 +256,23 @@ impl Nvapi {
             let unload: StatusFn = std::mem::transmute(get(0xd22bdd7e)?);
             let enumerate: EnumGpus = std::mem::transmute(get(0xe5ac921f)?);
             let name_fn: NameFn = std::mem::transmute(get(0xceee8e9f)?);
+            let bus_id_fn: Option<BusIdFn> = {
+                let p = query(0x1be0b8e5);
+                (!p.is_null()).then(|| std::mem::transmute(p))
+            };
+            let bus_slot_fn: Option<BusIdFn> = {
+                let p = query(0x2a0a350f);
+                (!p.is_null()).then(|| std::mem::transmute(p))
+            };
             let thermal: ThermalFn = std::mem::transmute(get(0xe3640a56)?);
+            let thermal_sensors: Option<ThermalSensorsFn> = {
+                let p = query(0x65fe3aad);
+                (!p.is_null()).then(|| std::mem::transmute(p))
+            };
+            let volt_rails: Option<VoltRailsFn> = {
+                let p = query(0x465f9bcf);
+                (!p.is_null()).then(|| std::mem::transmute(p))
+            };
             let clocks: ClockFn = std::mem::transmute(get(0xdcb616c3)?);
             let status = init();
             if status != 0 {
@@ -135,12 +290,37 @@ impl Nvapi {
                 unload();
                 return Err("NVAPI GPU identity unavailable".into());
             }
+            let name = text_buffer(&name);
+            let thermal_layout = classify_thermal_layout(&name);
+            let thermal_sensors_mask = thermal_sensors
+                .map(|getter| probe_thermal_sensors_mask(getter, gpus[0]))
+                .unwrap_or(0);
+            let pci_bdf = match (bus_id_fn, bus_slot_fn) {
+                (Some(bus_fn), Some(slot_fn)) => {
+                    let (mut bus, mut slot) = (0u32, 0u32);
+                    if bus_fn(gpus[0], &mut bus) == 0
+                        && slot_fn(gpus[0], &mut slot) == 0
+                        && bus <= 0xFF
+                        && slot <= 0x1F
+                    {
+                        Some((bus as u8, slot as u8, 0u8))
+                    } else {
+                        None
+                    }
+                }
+                _ => None,
+            };
             Ok(Self {
                 _library: library,
                 unload,
                 gpu: gpus[0],
-                name: text_buffer(&name),
+                name,
+                pci_bdf,
+                thermal_layout,
+                thermal_sensors_mask,
                 thermal,
+                thermal_sensors,
+                volt_rails,
                 clocks,
             })
         }
@@ -177,9 +357,36 @@ impl Nvapi {
                     return (sample, true);
                 }
             }
+            if let Some(getter) = self.thermal_sensors
+                && self.thermal_sensors_mask != 0
+            {
+                let mut ts = ThermalSensorsV2 {
+                    mask: self.thermal_sensors_mask,
+                    ..Default::default()
+                };
+                if getter(self.gpu, &mut ts) == 0 {
+                    let (exact, hotspot, memory) =
+                        extract_nvapi_thermal_sensors(self.thermal_layout, &ts.temperatures);
+                    sample.temperature_exact_c = exact;
+                    sample.hotspot_temp_c = hotspot;
+                    sample.memory_temp_c = memory;
+                }
+            }
+            if let Some(getter) = self.volt_rails {
+                let mut vr = VoltRailsStatusV1::default();
+                if getter(self.gpu, &mut vr) == 0 && (100_000..=2_000_000).contains(&vr.voltage_uv)
+                {
+                    sample.voltage_mv = Some(vr.voltage_uv as f32 / 1000.0);
+                }
+            }
             let status = (self.clocks)(self.gpu, &mut clocks);
-            if status == 0 && clocks.domains[0].present & 1 != 0 {
-                sample.clock_mhz = Some(clocks.domains[0].frequency / 1000);
+            if status == 0 {
+                if clocks.domains[0].present & 1 != 0 {
+                    sample.clock_mhz = Some(clocks.domains[0].frequency / 1000);
+                }
+                if clocks.domains[4].present & 1 != 0 {
+                    sample.memory_clock_mhz = Some(clocks.domains[4].frequency / 1000);
+                }
             } else {
                 sample
                     .warnings
@@ -207,6 +414,11 @@ struct Nvml {
     name: String,
     power: NvmlValue,
     utilization: Option<NvmlUtilizationFn>,
+    memory_info: Option<NvmlMemoryFn>,
+    pstate: Option<NvmlValue>,
+    throttle_reasons: Option<NvmlU64Value>,
+    pcie_gen: Option<NvmlValue>,
+    pcie_width: Option<NvmlValue>,
     temperature: Option<NvmlIndexedValueFn>,
     clock_info: Option<NvmlIndexedValueFn>,
     enforced_limit: Option<NvmlValue>,
@@ -235,6 +447,29 @@ impl Nvml {
                 .map_err(|e| e.to_string())?;
             let utilization = library
                 .get::<NvmlUtilizationFn>(b"nvmlDeviceGetUtilizationRates\0")
+                .ok()
+                .map(|f| *f);
+            let memory_info = library
+                .get::<NvmlMemoryFn>(b"nvmlDeviceGetMemoryInfo\0")
+                .ok()
+                .map(|f| *f);
+            let pstate = library
+                .get::<NvmlValue>(b"nvmlDeviceGetPerformanceState\0")
+                .ok()
+                .map(|f| *f);
+            let throttle_reasons = library
+                .get::<NvmlU64Value>(b"nvmlDeviceGetCurrentClocksEventReasons\0")
+                .or_else(|_| {
+                    library.get::<NvmlU64Value>(b"nvmlDeviceGetCurrentClocksThrottleReasons\0")
+                })
+                .ok()
+                .map(|f| *f);
+            let pcie_gen = library
+                .get::<NvmlValue>(b"nvmlDeviceGetCurrPcieLinkGeneration\0")
+                .ok()
+                .map(|f| *f);
+            let pcie_width = library
+                .get::<NvmlValue>(b"nvmlDeviceGetCurrPcieLinkWidth\0")
                 .ok()
                 .map(|f| *f);
             let temperature = library
@@ -289,6 +524,11 @@ impl Nvml {
                 name,
                 power,
                 utilization,
+                memory_info,
+                pstate,
+                throttle_reasons,
+                pcie_gen,
+                pcie_width,
                 temperature,
                 clock_info,
                 enforced_limit,
@@ -322,10 +562,55 @@ impl Nvml {
             if let Some(getter) = self.utilization {
                 let mut util = NvmlUtilization::default();
                 let status = getter(self.gpu, &mut util);
-                if status == 0 && util.gpu <= 100 {
-                    sample.utilization_percent = Some(util.gpu as u8);
+                if status == 0 {
+                    if util.gpu <= 100 {
+                        sample.utilization_percent = Some(util.gpu as u8);
+                    }
+                    if util.memory <= 100 {
+                        sample.memory_utilization_percent = Some(util.memory as u8);
+                    }
                 } else if nvml_session_lost(status) {
                     return true;
+                }
+            }
+            if let Some(getter) = self.memory_info {
+                let mut mem = NvmlMemory::default();
+                let status = getter(self.gpu, &mut mem);
+                if status == 0 && mem.total > 0 {
+                    sample.vram_used_mb = Some((mem.used / 1_048_576) as u32);
+                    sample.vram_total_mb = Some((mem.total / 1_048_576) as u32);
+                } else if nvml_session_lost(status) {
+                    return true;
+                }
+            }
+            if let Some(getter) = self.pstate {
+                let mut ps = 0u32;
+                let status = getter(self.gpu, &mut ps);
+                if status == 0 && ps <= 15 {
+                    sample.pstate = Some(ps as u8);
+                } else if nvml_session_lost(status) {
+                    return true;
+                }
+            }
+            if let Some(getter) = self.throttle_reasons {
+                let mut reasons = 0u64;
+                let status = getter(self.gpu, &mut reasons);
+                if status == 0 {
+                    sample.throttle_reasons = Some(reasons);
+                } else if nvml_session_lost(status) {
+                    return true;
+                }
+            }
+            if let Some(getter) = self.pcie_gen {
+                let mut link_gen = 0u32;
+                if getter(self.gpu, &mut link_gen) == 0 && (1..=6).contains(&link_gen) {
+                    sample.pcie_gen = Some(link_gen as u8);
+                }
+            }
+            if let Some(getter) = self.pcie_width {
+                let mut width = 0u32;
+                if getter(self.gpu, &mut width) == 0 && (1..=32).contains(&width) {
+                    sample.pcie_width = Some(width as u8);
                 }
             }
             // Fallback temperature if NVAPI was unavailable or failed this tick.
@@ -348,6 +633,18 @@ impl Nvml {
                 let status = getter(self.gpu, 0 /* NVML_CLOCK_GRAPHICS */, &mut clock);
                 if status == 0 && clock <= 6000 {
                     sample.clock_mhz = Some(clock);
+                } else if nvml_session_lost(status) {
+                    return true;
+                }
+            }
+            // Fallback memory clock if NVAPI did not provide domain[4].
+            if sample.memory_clock_mhz.is_none()
+                && let Some(getter) = self.clock_info
+            {
+                let mut clock = 0u32;
+                let status = getter(self.gpu, 2 /* NVML_CLOCK_MEM */, &mut clock);
+                if status == 0 && clock <= 30_000 {
+                    sample.memory_clock_mhz = Some(clock);
                 } else if nvml_session_lost(status) {
                     return true;
                 }
@@ -513,6 +810,7 @@ fn read_nvml_power_limits_for(expected_name: Option<&str>) -> Result<(u32, u32, 
 pub struct Nvidia {
     nvapi: Option<Nvapi>,
     nvml: Option<Nvml>,
+    blackwell_thermal: Option<super::nvidia_thermal::BlackwellThermalReader>,
     warnings: Vec<String>,
     session_lost: bool,
 }
@@ -538,9 +836,22 @@ impl Nvidia {
                 None
             }
         };
+        let needs_blackwell_hotspot = nvapi
+            .as_ref()
+            .is_none_or(|api| api.thermal_layout == ThermalSensorLayout::Blackwell);
+        let blackwell_thermal = if needs_blackwell_hotspot {
+            nvapi
+                .as_ref()
+                .and_then(|api| api.pci_bdf)
+                .or_else(super::dgpu::nvidia_gpu_pci_bdf)
+                .and_then(|bdf| super::nvidia_thermal::BlackwellThermalReader::try_open(bdf).ok())
+        } else {
+            None
+        };
         Self {
             nvapi,
             nvml,
+            blackwell_thermal,
             warnings,
             session_lost: false,
         }
@@ -563,6 +874,13 @@ impl Nvidia {
             .unwrap_or_default();
         if let Some(nvml) = self.nvml.as_ref().filter(|_| !lost) {
             lost |= nvml.sample(&mut sample);
+        }
+        if !lost
+            && sample.hotspot_temp_c.is_none()
+            && let Some(bw) = self.blackwell_thermal.as_ref()
+            && let Ok(reading) = bw.sample()
+        {
+            sample.hotspot_temp_c = reading.hotspot_c;
         }
         self.session_lost = lost;
         if lost {
@@ -589,11 +907,18 @@ mod tests {
     #[test]
     fn public_nvapi_structures_have_exact_abi_sizes() {
         assert_eq!(size_of::<Thermal>(), 68);
+        assert_eq!(size_of::<ThermalSensorsV2>(), 168);
+        assert_eq!(size_of::<VoltRailsStatusV1>(), 76);
         assert_eq!(size_of::<Clocks>(), 264);
         assert_eq!(size_of::<NvmlUtilization>(), 8);
+        assert_eq!(size_of::<NvmlMemory>(), 24);
         assert_eq!(std::mem::align_of::<NvmlUtilization>(), 4);
         assert_eq!(std::mem::offset_of!(NvmlUtilization, gpu), 0);
         assert_eq!(std::mem::offset_of!(NvmlUtilization, memory), 4);
+        assert_eq!(decode_nvapi_thermal_c(0xFF00), None);
+        assert_eq!(decode_nvapi_thermal_c(0), None);
+        assert!((decode_nvapi_thermal_c(13224).unwrap() - 51.65625).abs() < 0.01);
+        assert_eq!(decode_nvapi_thermal_c(14336), Some(56.0));
     }
     #[test]
     fn refuses_to_combine_different_gpu_models() {
@@ -609,5 +934,52 @@ mod tests {
             "GeForce RTX 5070 Laptop GPU",
             "NVIDIA GeForce RTX 5070 Ti Laptop GPU"
         ));
+    }
+
+    #[test]
+    fn nvapi_thermal_layout_maps_blackwell_ada_and_ampere_correctly() {
+        assert_eq!(
+            classify_thermal_layout("NVIDIA GeForce RTX 5070 Laptop GPU"),
+            ThermalSensorLayout::Blackwell
+        );
+        assert_eq!(
+            classify_thermal_layout("NVIDIA RTX PRO 6000 Blackwell"),
+            ThermalSensorLayout::Blackwell
+        );
+        assert_eq!(
+            classify_thermal_layout("NVIDIA GeForce RTX 4090"),
+            ThermalSensorLayout::Ada
+        );
+        assert_eq!(
+            classify_thermal_layout("NVIDIA GeForce RTX 3080"),
+            ThermalSensorLayout::Legacy
+        );
+
+        let mut bw = [0i32; 32];
+        bw[0] = 0xFF00; // Blackwell sentinel
+        bw[1] = 52 * 256; // 52.0 °C core
+        bw[2] = 60 * 256; // 60.0 °C GDDR7
+        assert_eq!(
+            extract_nvapi_thermal_sensors(ThermalSensorLayout::Blackwell, &bw),
+            (Some(52.0), None, Some(60.0))
+        );
+
+        let mut ada = [0i32; 32];
+        ada[0] = 61 * 256; // core
+        ada[1] = 73 * 256; // hotspot
+        ada[7] = 68 * 256; // memory junction
+        assert_eq!(
+            extract_nvapi_thermal_sensors(ThermalSensorLayout::Ada, &ada),
+            (Some(61.0), Some(73.0), Some(68.0))
+        );
+
+        let mut amp = [0i32; 32];
+        amp[0] = 65 * 256;
+        amp[1] = 79 * 256;
+        amp[9] = 84 * 256;
+        assert_eq!(
+            extract_nvapi_thermal_sensors(ThermalSensorLayout::Legacy, &amp),
+            (Some(65.0), Some(79.0), Some(84.0))
+        );
     }
 }

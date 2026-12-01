@@ -18,7 +18,7 @@ The shortcut gaps are open work, not fixed by this guide. A shared mutex seriali
 
 ## Data locations
 
-User data follows the Windows token's actual user profile, normally `%USERPROFILE%\.omen-hub-pp`:
+User data follows the Windows token's actual user profile, normally `%USERPROFILE%\.glph`:
 
 - `profiles/`, `deleted-profiles/`, `control-journal.json`, `control-history/`, `startup.json`, `last-*.json`;
 - `keyboard-control/` for direct lighting;
@@ -26,7 +26,7 @@ User data follows the Windows token's actual user profile, normally `%USERPROFIL
 - `fan-presets/`, `fan-preset-history/`, `fan-profile-journal.json` and
   `fan-policy-history/` for the named cooling library and request-level originals.
 
-The protected `%ProgramFiles%\OmenHubPlusPlus` installation contains the app, optional own `Omen Hub++ Fan.exe`, receipts and exact-revision/binary sign-in approval. Migration adds `controller-ownership.json`, `controller-cooling.json` and a separate last-guardian report. Task names are `OmenHubPP-Profile-<SID>` and `OmenHubPP-Fan-<SID>`.
+The protected `%ProgramFiles%\GLPH` installation contains the app, optional own `GLPH Fan.exe`, receipts and exact-revision/binary sign-in approval. Migration adds `controller-ownership.json`, `controller-cooling.json` and a separate last-guardian report. Task names are `OmenHubPP-Profile-<SID>` and `OmenHubPP-Fan-<SID>`.
 
 The current original is the state before the relevant Apply, not necessarily factory defaults. Historical completed checkpoints are not automatically applied. Removing the data directory can destroy the only original-state record.
 
@@ -35,7 +35,7 @@ The current original is the state before the relevant Apply, not necessarily fac
 If the preset UI offers **Restore / Wiederherstellen** after an unresolved transaction, use it to recover the recorded original. Alternatively, in an elevated Windows PowerShell for the same user and matching installation:
 
 ```powershell
-& "$env:ProgramFiles\OmenHubPlusPlus\Omen Hub++.exe" profile-restore
+& "$env:ProgramFiles\GLPH\glph.exe" profile-restore
 ```
 
 This explicitly changes hardware back to recorded originals and disables the profile's automatic sign-in selection first. Identity changes, foreign values, invalid originals or incomplete recovery remain errors. Do not delete the record to bypass them.
@@ -67,7 +67,7 @@ The lighting window checks its own pending transaction when reconnecting and res
 For an interrupted explicitly owned HP migration, inspect first:
 
 ```powershell
-& "$env:ProgramFiles\OmenHubPlusPlus\Omen Hub++.exe" hp-control-status
+& "$env:ProgramFiles\GLPH\glph.exe" hp-control-status
 ```
 
 Only an actually pending own session calls for elevated `hp-control-recover`. It requires a dead matching owner, valid protected same-build installation and clear hardware-recovery ordering. It can complete cooling return after the service has returned. A running original service alone does not close both journals. [HP control](HP_CONTROL.md).
@@ -75,8 +75,8 @@ Only an actually pending own session calls for elevated `hp-control-recover`. It
 ## Disable automatic launches
 
 ```powershell
-& "$env:ProgramFiles\OmenHubPlusPlus\Omen Hub++.exe" profile-startup-disable
-& "$env:ProgramFiles\OmenHubPlusPlus\Omen Hub++.exe" profile-startup-status
+& "$env:ProgramFiles\GLPH\glph.exe" profile-startup-disable
+& "$env:ProgramFiles\GLPH\glph.exe" profile-startup-status
 ```
 
 The preset's startup checkbox controls hardware-profile sign-in. The separate **Start with Windows** setting controls the tray logon task `OmenHubPP-Tray-<SID>`; turn it off too when removing the app. If **Disable HP OMEN Cap** is on, turn it off before removing the app to return HPOmenCap to its saved start type, or set the service back to Automatic in `services.msc`. Disabling sign-in does not restore current hardware values.

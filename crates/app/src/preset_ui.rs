@@ -73,6 +73,9 @@ pub(crate) struct View {
     pub(crate) binding: DeviceBinding,
     /// This device's own values, shown greyed and used by Reset.
     pub(crate) defaults: BTreeMap<Feature, Value>,
+    /// Remembered values for currently unchecked fields of `selected` so
+    /// toggling settings off or switching All-Core <-> Per-Core never discards them.
+    pub(crate) stashed: BTreeMap<Feature, Value>,
     /// Full discovered defaults record including Standard & Performance TDC/EDC.
     pub(crate) defaults_record: glph_core::device_defaults::DeviceDefaultsRecord,
     pub(crate) curve: Result<glph_core::vf::VfState, String>,
@@ -159,11 +162,16 @@ fn load(id: Option<&str>) -> Result<View, String> {
             .map(|p| glph_core::battery::Selection::Preset(p.id.clone()))
             .as_ref(),
     );
+    let stashed = selected
+        .as_ref()
+        .map(|p| store.stashed_settings(&p.id))
+        .unwrap_or_default();
     Ok(View {
         profiles: store.list()?,
         selected,
         binding,
         defaults,
+        stashed,
         defaults_record,
         curve,
         removed_options,
@@ -185,6 +193,8 @@ pub(crate) struct SaveData {
     pub(crate) binding: DeviceBinding,
     pub(crate) name: String,
     pub(crate) edits: Vec<(Feature, Option<Value>)>,
+    /// Non-default values remembered for currently unchecked fields.
+    pub(crate) stashed: Vec<Setting>,
     /// Autostart chosen in the draft; `None` leaves it unchanged.
     pub(crate) startup: Option<bool>,
     /// Battery behaviour chosen in the draft: `None` leaves it unchanged,
@@ -312,6 +322,7 @@ pub(crate) fn worker(
                     );
                     glph_core::fan_profile::startup_allowed(&profile, enable)?;
                     store.save(&profile)?;
+                    store.save_stashed_settings(&profile.id, &data.stashed)?;
                     if let Some(battery) = &data.battery {
                         // Choosing the battery-optimised template creates it.
                         if matches!(battery, Some(glph_core::battery::Selection::Preset(id)) if id == crate::battery_preset::ID)
@@ -835,7 +846,9 @@ fn display(hwnd: HWND, state: &State, view: View, message: &str) {
         *row.baseline.borrow_mut() = stored.clone();
         show_value(
             row,
-            &stored.unwrap_or_else(|| default_value(&row.field, &view.defaults)),
+            &stored
+                .or_else(|| view.stashed.get(&row.field.feature).cloned())
+                .unwrap_or_else(|| default_value(&row.field, &view.defaults)),
         );
         // Explanations live only in the "i" buttons (user rule); an empty
         // note takes no space in the layout.
@@ -1032,11 +1045,25 @@ fn collect(state: &State) -> Result<SaveData, String> {
         );
     }
     let wanted = checked(unsafe { GetDlgItem(hwnd, STARTUP as i32) });
+    let stashed: Vec<Setting> = view
+        .stashed
+        .iter()
+        .filter(|(feature, _)| {
+            !edits
+                .iter()
+                .any(|(edit_feature, value)| edit_feature == *feature && value.is_some())
+        })
+        .map(|(feature, value)| Setting {
+            feature: *feature,
+            value: value.clone(),
+        })
+        .collect();
     Ok(SaveData {
         baseline: view.selected.clone(),
         binding: view.binding.clone(),
         name,
         edits,
+        stashed,
         startup: (wanted != view.startup_enabled).then_some(wanted),
         battery: None,
     })

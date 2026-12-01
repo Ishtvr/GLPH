@@ -6,7 +6,7 @@ $ErrorActionPreference='Stop'
 # UI labels below are German; pin the app language so the checks stay stable.
 $env:OMEN_HUB_LANG = 'de'
 $taskRepo=Split-Path -Parent $PSScriptRoot
-$taskExe=Join-Path $taskRepo 'dist\Omen Hub++.exe'
+$taskExe=Join-Path $taskRepo 'dist\glph.exe'
 $taskOutput=Join-Path $taskRepo '.local\research\fan-control\cooling-read-check.json'
 $taskPrincipal=[Security.Principal.WindowsPrincipal]::new([Security.Principal.WindowsIdentity]::GetCurrent())
 if(-not $taskPrincipal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)){throw 'Read qualification requires an administrator PowerShell.'}
@@ -23,7 +23,7 @@ function Read-ControlDigest {
     @($taskCurve.value.nodes|ForEach-Object{@($_.index,$_.voltage_uv,$_.delta_khz)})|ConvertTo-Json -Depth 5 -Compress
 }
 function Read-MetadataHashes {
-    $taskData=Join-Path ([Environment]::GetFolderPath('UserProfile')) '.omen-hub-pp'
+    $taskData=Join-Path ([Environment]::GetFolderPath('UserProfile')) '.glph'
     foreach($taskName in @('control-journal.json','startup.json')){
         $taskPath=Join-Path $taskData $taskName
         if(Test-Path -LiteralPath $taskPath){(Get-FileHash -LiteralPath $taskPath -Algorithm SHA256).Hash}else{'absent'}

@@ -1,11 +1,11 @@
-﻿# Own-process native editor test. All mutations are profile metadata, never SETs.
+# Own-process native editor test. All mutations are profile metadata, never SETs.
 #requires -Version 5.1
 param()
 $ErrorActionPreference='Stop'
 # UI labels below are German; pin the app language so the checks stay stable.
 $env:OMEN_HUB_LANG = 'de'
 $taskRepo=Split-Path -Parent $PSScriptRoot
-$taskExe=Join-Path $taskRepo 'dist\Omen Hub++.exe'
+$taskExe=Join-Path $taskRepo 'dist\glph.exe'
 $taskId='curve-ui-smoke-'+[Guid]::NewGuid().ToString('N')
 $taskName='Curve Widget Test '+[Guid]::NewGuid().ToString('N')
 $taskStorage=(& $taskExe profile-storage | Out-String | ConvertFrom-Json).directory
@@ -18,9 +18,9 @@ $taskFanModePath=Join-Path $taskStorage 'fan-mode.json'
 $taskFanBefore=if(Test-Path -LiteralPath $taskFanPath){[IO.File]::ReadAllBytes($taskFanPath)}else{$null}
 $taskFanModeBefore=if(Test-Path -LiteralPath $taskFanModePath){[IO.File]::ReadAllBytes($taskFanModePath)}else{$null}
 $taskFanGuarded=$false;$taskFanWritten=$false
-$taskFanReceipt=Join-Path $env:ProgramFiles ('OmenHubPlusPlus\fan-service-'+[Security.Principal.WindowsIdentity]::GetCurrent().User.Value+'.json')
+$taskFanReceipt=Join-Path $env:ProgramFiles ('GLPH\fan-service-'+[Security.Principal.WindowsIdentity]::GetCurrent().User.Value+'.json')
 if(-not(Test-Path -LiteralPath $taskFanReceipt)-or(Get-Content -LiteralPath $taskFanReceipt -Raw|ConvertFrom-Json).sha256-ine(Get-FileHash -LiteralPath $taskExe).Hash){throw 'Install this exact reviewed fan helper before the passive curve test; implicit installation is not permitted.'}
-if(Get-Process -Name 'Omen Hub++ Fan' -ErrorAction SilentlyContinue){throw 'Pause the own fan helper before this metadata test.'}
+if(Get-Process -Name 'GLPH Fan' -ErrorAction SilentlyContinue){throw 'Pause the own fan helper before this metadata test.'}
 if(-not('OmenCurveSmoke' -as [type])){
 Add-Type @'
 using System;

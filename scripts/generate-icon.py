@@ -1,7 +1,7 @@
-"""Render the original Omen Hub++ application icon.
+"""Render the original GLPH application icon.
 
 Build-time tool only: `python scripts/generate-icon.py` (Pillow) rewrites
-crates/app/assets/omen-hub-pp.ico and the documentation preview
+crates/app/assets/glph.ico and the documentation preview
 docs/assets/app-icon.png. Small sizes are drawn separately with
 fewer details instead of being downscaled from the 256-pixel image.
 Colors follow DESIGN.md: flat panel surface, mint accent, light foreground.
@@ -124,7 +124,7 @@ def ico(images):
 def main():
     root = Path(__file__).resolve().parent.parent
     images = [render(size) for size in SIZES]
-    target = root / "crates" / "app" / "assets" / "omen-hub-pp.ico"
+    target = root / "crates" / "app" / "assets" / "glph.ico"
     target.write_bytes(ico(images))
     preview = root / "docs" / "assets" / "app-icon.png"
     preview.parent.mkdir(exist_ok=True)

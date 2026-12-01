@@ -54,7 +54,7 @@ def run(args):
             def enum(hwnd, _):
                 pid = w.DWORD(); title = c.create_unicode_buffer(128)
                 user.GetWindowThreadProcessId(hwnd, c.byref(pid)); user.GetWindowTextW(hwnd, title, 128)
-                if pid.value == process.pid and title.value == 'Omen Hub++' and user.IsWindowVisible(hwnd): handles.append(hwnd)
+                if pid.value == process.pid and title.value == 'GLPH' and user.IsWindowVisible(hwnd): handles.append(hwnd)
                 return True
 
             deadline = time.monotonic() + 15
@@ -102,7 +102,7 @@ def run(args):
 
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--exe', type=Path, default=REPO / 'target/release/omen-hub-pp.exe')
+    parser.add_argument('--exe', type=Path, default=REPO / 'target/release/glph.exe')
     parser.add_argument('--backend', choices=['winit-software', 'winit-femtovg'], default='winit-software')
     parser.add_argument('--seconds', type=float, default=5)
     run(parser.parse_args())

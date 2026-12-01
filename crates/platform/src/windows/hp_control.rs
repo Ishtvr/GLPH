@@ -701,7 +701,7 @@ pub fn check_cpu_power_settings(settings: &[glph_core::profiles::Setting]) -> Re
     }
     check_cpu_power_state(service_state(), false)
 }
-// Preset writes no longer wait for the HP service: Omen Hub++ values take
+// Preset writes no longer wait for the HP service: GLPH values take
 // precedence over other apps and overwrite them (user rule, 30 October 2026);
 // "Keep preset" writes them again when another controller changes them.
 /// A briefly stopped auto-start OEM service is not a qualified logon handover.

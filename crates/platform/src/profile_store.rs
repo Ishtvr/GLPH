@@ -30,7 +30,7 @@ struct GpuTgpSettingsFile {
     max_w: u32,
 }
 /// Saved original `HKLM\SYSTEM\CurrentControlSet\Services\nvpcf` registry values
-/// captured before Omen Hub++ disables NVPCF Sub-function #9 (CPU TDP overwriter).
+/// captured before GLPH disables NVPCF Sub-function #9 (CPU TDP overwriter).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct NvpcfPptOriginal {
@@ -175,7 +175,7 @@ impl ProfileStore {
     pub fn migrate_legacy(&self) -> Result<usize, String> {
         let source = std::env::var_os("LOCALAPPDATA")
             .ok_or(glph_core::message::msg("store.err.legacy_directory", &[]))?;
-        self.migrate_from(&PathBuf::from(source).join("OmenHubPlusPlus"))
+        self.migrate_from(&PathBuf::from(source).join("PerformanceHub"))
     }
     fn migrate_from(&self, source: &Path) -> Result<usize, String> {
         if !source.is_absolute() || !source.join("profiles").is_dir() {
@@ -258,6 +258,10 @@ impl ProfileStore {
         let mut links = self.battery_links();
         if links.remove(id).is_some() {
             self.write_battery_links(&links)?;
+        }
+        let mut stashed = self.all_stashed_settings();
+        if stashed.remove(id).is_some() {
+            self.write_all_stashed_settings(&stashed)?;
         }
         Ok(())
     }
@@ -424,7 +428,7 @@ impl ProfileStore {
     pub fn save_startup_result<T: Serialize>(&self, value: &T) -> Result<(), String> {
         atomic_json(&self.root.join("last-startup-result.json"), value)
     }
-    /// Whether any Omen Hub++ control (preset, mode, MUX, HP service) ran at
+    /// Whether any GLPH control (preset, mode, MUX, HP service) ran at
     /// or after `unix_s`. Before that, volatile firmware values are untouched.
     pub fn controlled_since(&self, unix_s: u64) -> Result<bool, String> {
         if self.pending()? {
@@ -770,7 +774,7 @@ impl ProfileStore {
             &GpuTgpSettingsFile { schema: 1, max_w },
         )
     }
-    /// Saved original NVPCF registry values before Omen Hub++ unlocked PPT.
+    /// Saved original NVPCF registry values before GLPH unlocked PPT.
     /// Stored in its own atomic file (`nvpcf-ppt-original.json`) isolated from
     /// UI battery state, with transparent read-migration from legacy `power-switch.json`.
     pub fn nvpcf_ppt_original(&self) -> Option<NvpcfPptOriginal> {
@@ -892,6 +896,61 @@ impl ProfileStore {
             &self.root.join("battery-presets.json"),
             &serde_json::json!({"schema": 1, "by_preset": links}),
         )
+    }
+    /// Remembered values for unchecked preset fields (`preset-stashed.json`),
+    /// keyed by preset id. Kept separate from `profiles/<id>.json` so toggling
+    /// a control off (e.g. switching between Per-Core and All-Core CO, or
+    /// temporarily unchecking a curve/limit for testing) keeps the user's
+    /// configured values across saves and restarts without altering the
+    /// active `PerformanceProfile` schema or `profile_digest`.
+    fn all_stashed_settings(&self) -> std::collections::BTreeMap<String, Vec<Setting>> {
+        read_json::<serde_json::Value>(&self.root.join("preset-stashed.json"))
+            .ok()
+            .filter(|v| v["schema"] == 1)
+            .and_then(|v| serde_json::from_value(v["by_preset"].clone()).ok())
+            .unwrap_or_default()
+    }
+    fn write_all_stashed_settings(
+        &self,
+        by_preset: &std::collections::BTreeMap<String, Vec<Setting>>,
+    ) -> Result<(), String> {
+        atomic_json(
+            &self.root.join("preset-stashed.json"),
+            &serde_json::json!({"schema": 1, "by_preset": by_preset}),
+        )
+    }
+    pub fn stashed_settings(
+        &self,
+        id: &str,
+    ) -> std::collections::BTreeMap<glph_core::features::Feature, glph_core::profiles::Value> {
+        self.all_stashed_settings()
+            .remove(id)
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|setting| setting.validate().is_ok())
+            .map(|setting| (setting.feature, setting.value))
+            .collect()
+    }
+    pub fn save_stashed_settings(&self, id: &str, settings: &[Setting]) -> Result<(), String> {
+        glph_core::profiles::validate_id(id)?;
+        for setting in settings {
+            setting.validate()?;
+        }
+        let mut by_preset = self.all_stashed_settings();
+        if settings.is_empty() {
+            if by_preset.remove(id).is_none()
+                && !self
+                    .root
+                    .join("preset-stashed.json")
+                    .try_exists()
+                    .unwrap_or(false)
+            {
+                return Ok(());
+            }
+        } else {
+            by_preset.insert(id.to_owned(), settings.to_vec());
+        }
+        self.write_all_stashed_settings(&by_preset)
     }
     /// Last mode or preset applied from the dashboard while on AC power.
     pub fn ac_selection(&self) -> Option<Selection> {
@@ -2039,6 +2098,79 @@ mod battery_state_tests {
             store.last_apply_result().unwrap(),
             Some(serde_json::json!({"operation":"apply"}))
         );
+        let _ = std::fs::remove_dir_all(path);
+    }
+
+    #[test]
+    fn stashed_settings_round_trip_without_affecting_profile_digest_and_clean_up_on_delete() {
+        use glph_core::{
+            features::Feature,
+            profiles::{CoreDelta, DeviceBinding, PROFILE_SCHEMA, Value},
+        };
+        let path = std::env::temp_dir().join(format!(
+            "glph-stashed-test-{}-{}",
+            std::process::id(),
+            NEXT_TEMP.fetch_add(1, Ordering::Relaxed)
+        ));
+        let store = ProfileStore::at(path.clone()).unwrap();
+        let profile = PerformanceProfile {
+            schema: PROFILE_SCHEMA,
+            id: "mein-preset".into(),
+            name: "Mein Preset".into(),
+            binding: DeviceBinding {
+                manufacturer: "HP".into(),
+                board: "8E35".into(),
+                bios: "F.13".into(),
+                cpu_names: vec!["AMD Ryzen 9 8940HX".into()],
+                nvidia_uuid: None,
+                nvidia_driver: None,
+                nvidia_vbios: None,
+            },
+            settings: vec![Setting {
+                feature: Feature::CpuCurveOptimizerAllCore,
+                value: Value::Integer(-15),
+            }],
+        };
+        store.save(&profile).unwrap();
+        let digest_before = profile_digest(&store.load("mein-preset").unwrap()).unwrap();
+
+        let per_core = Value::PerCore(vec![
+            CoreDelta {
+                ccd: 0,
+                core: 0,
+                steps: -25,
+            },
+            CoreDelta {
+                ccd: 0,
+                core: 1,
+                steps: -15,
+            },
+        ]);
+        store
+            .save_stashed_settings(
+                "mein-preset",
+                &[Setting {
+                    feature: Feature::CpuCurveOptimizerPerCore,
+                    value: per_core.clone(),
+                }],
+            )
+            .unwrap();
+
+        // Profile file & digest are untouched by stashed inactive values.
+        assert_eq!(
+            profile_digest(&store.load("mein-preset").unwrap()).unwrap(),
+            digest_before
+        );
+        let loaded = store.stashed_settings("mein-preset");
+        assert_eq!(
+            loaded.get(&Feature::CpuCurveOptimizerPerCore),
+            Some(&per_core)
+        );
+
+        // Deleting the preset also removes its stashed values.
+        store.delete("mein-preset").unwrap();
+        assert!(store.stashed_settings("mein-preset").is_empty());
+
         let _ = std::fs::remove_dir_all(path);
     }
 }

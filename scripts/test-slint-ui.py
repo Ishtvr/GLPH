@@ -39,7 +39,7 @@ def run(args):
     environment = os.environ.copy()
     environment.update(SLINT_MCP_PORT='9315', SLINT_BACKEND=args.backend)
     fixture_dir = Path(tempfile.mkdtemp(prefix='omen-ui-settings-'))
-    (fixture_dir / 'ui-test-only.marker').write_text('Omen Hub++ isolated UI settings\n', encoding='utf-8')
+    (fixture_dir / 'ui-test-only.marker').write_text('GLPH isolated UI settings\n', encoding='utf-8')
     environment['OMEN_UI_TEST_DIR'] = str(fixture_dir)
     if args.pending_switch_only:
         environment['OMEN_UI_TEST_PENDING'] = '1'
@@ -298,7 +298,7 @@ def run(args):
                 title = c.create_unicode_buffer(256)
                 user.GetWindowThreadProcessId(hwnd, c.byref(pid))
                 user.GetWindowTextW(hwnd, title, 256)
-                if pid.value == process.pid and user.IsWindowVisible(hwnd) and title.value == 'Omen Hub++':
+                if pid.value == process.pid and user.IsWindowVisible(hwnd) and title.value == 'GLPH':
                     handles.append(hwnd)
                 return True
 
@@ -1177,7 +1177,7 @@ def run(args):
 
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--exe', type=Path, default=REPO / 'target/debug/omen-hub-pp.exe')
+    parser.add_argument('--exe', type=Path, default=REPO / 'target/debug/glph.exe')
     parser.add_argument('--language', choices=['de', 'en'], default='de')
     parser.add_argument('--backend', choices=['winit-software', 'winit-femtovg'], default='winit-software')
     parser.add_argument('--scale')

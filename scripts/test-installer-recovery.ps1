@@ -2,7 +2,7 @@
 # temporary JSON files. Never runs an installer, service command or task action.
 #requires -Version 5.1
 $ErrorActionPreference='Stop'
-$testRoot=Join-Path ([IO.Path]::GetTempPath()) ('OmenInstallerGuard-'+[Guid]::NewGuid().ToString('N'))
+$testRoot=Join-Path ([IO.Path]::GetTempPath()) ('GLPHInstallerGuard-'+[Guid]::NewGuid().ToString('N'))
 New-Item -ItemType Directory -Path $testRoot | Out-Null
 $taskInstallRoot=$testRoot
 $fanRoot=$testRoot

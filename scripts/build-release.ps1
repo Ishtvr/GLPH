@@ -1,3 +1,7 @@
+# Builds and stages a reproducible GLPH Windows x64 release archive, optional
+# HP OMEN plugin package (.glph), and SHA-256 checksums.
+# Windows PowerShell 5.1.
+#requires -Version 5.1
 param([switch]$SkipLocalDist)
 $ErrorActionPreference = 'Stop'
 $taskRepo = Split-Path -Parent $PSScriptRoot
@@ -5,11 +9,12 @@ Push-Location -LiteralPath $taskRepo
 try {
     $taskMetadata = cargo metadata --format-version 1 --locked --filter-platform x86_64-pc-windows-msvc | Out-String | ConvertFrom-Json
     if ($LASTEXITCODE -ne 0) { throw 'cargo metadata failed.' }
-    $taskRootPackage = $taskMetadata.packages | Where-Object { $_.name -eq 'omen-hub-plus-plus' }
+    $taskRootPackage = $taskMetadata.packages | Where-Object { $_.name -eq 'glph' }
+    if ($null -eq $taskRootPackage) { throw 'Workspace package glph not found.' }
     $taskVersion = $taskRootPackage.version
     if ($taskVersion -notmatch '^[0-9]+\.[0-9]+\.[0-9]+(?:[-+][0-9A-Za-z.-]+)?$') { throw 'Invalid package version.' }
-    # A fresh, version-specific staging directory excludes old local binaries,
-    # backups and unrelated files already present in dist/ from public releases.
+
+    # Fresh version-specific staging directory excludes old local binaries and unrelated files.
     $taskDist = [IO.Path]::GetFullPath((Join-Path $taskRepo ('target\package-staging\' + $taskVersion)))
     $taskStageRoot = [IO.Path]::GetFullPath((Join-Path $taskRepo 'target\package-staging'))
     if ([IO.Path]::GetDirectoryName($taskDist) -cne $taskStageRoot) { throw 'Invalid release staging target.' }
@@ -30,53 +35,87 @@ try {
         }
         Remove-Item -LiteralPath $taskDist -Recurse -Force
     }
-    cargo build --release --locked -p omen-hub-plus-plus
+
+    cargo build --release --locked --workspace
     if ($LASTEXITCODE -ne 0) { throw 'Release build failed.' }
+
     New-Item -ItemType Directory -Force -Path $taskDist | Out-Null
-    $taskOutput = Join-Path $taskDist 'Omen Hub++.exe'
-    Copy-Item -LiteralPath (Join-Path $taskRepo 'target\release\omen-hub-pp.exe') -Destination $taskOutput
+    $taskOutput = Join-Path $taskDist 'glph.exe'
+    $taskServiceOutput = Join-Path $taskDist 'glph-service.exe'
+    Copy-Item -LiteralPath (Join-Path $taskRepo 'target\release\glph.exe') -Destination $taskOutput
+    Copy-Item -LiteralPath (Join-Path $taskRepo 'target\release\glph-service.exe') -Destination $taskServiceOutput
+
     # build.rs embeds icon and version information together; both must be present.
     $taskInfo = (Get-Item -LiteralPath $taskOutput).VersionInfo
-    if ($taskInfo.ProductName -ne 'Omen Hub++' -or $taskInfo.ProductVersion -cne $taskVersion -or $taskInfo.IsPreRelease -ne ($taskVersion -match '-')) { throw 'Embedded product/version/prerelease resources differ.' }
-    $taskCpuSource = Join-Path $taskRepo '.tools\pawnio\source-0.2.11'
+    if ($taskInfo.ProductName -cne 'GLPH' -or $taskInfo.ProductVersion -cne $taskVersion -or $taskInfo.IsPreRelease -ne ($taskVersion -match '-')) {
+        throw "Embedded product/version/prerelease resources differ (ProductName=$($taskInfo.ProductName), ProductVersion=$($taskInfo.ProductVersion))."
+    }
+
+    # Include corresponding LGPL-2.1 source and notices for all embedded PawnIO modules.
+    $taskPawnSource = Join-Path $taskRepo '.tools\pawnio\source-0.2.11'
     $taskModules = Join-Path $taskRepo '.tools\pawnio\modules-0.2.11'
-    $taskSmu = Test-Path -LiteralPath (Join-Path $taskModules 'RyzenSMU.bin')
-    if ((Test-Path -LiteralPath (Join-Path $taskModules 'AMDFamily17.bin')) -or $taskSmu) {
-        foreach ($taskFile in @('AMDFamily17.p', 'COPYING', 'source-0.2.11.zip')) {
-            if (-not (Test-Path -LiteralPath (Join-Path $taskCpuSource $taskFile))) { throw 'CPU module license/source missing. Run scripts/prepare-cpu-module.ps1.' }
+    $hasCpuMod = Test-Path -LiteralPath (Join-Path $taskModules 'AMDFamily17.bin')
+    $hasSmuMod = Test-Path -LiteralPath (Join-Path $taskModules 'RyzenSMU.bin')
+    $hasNvidiaMod = Test-Path -LiteralPath (Join-Path $taskModules 'Nvidia.bin')
+    if ($hasCpuMod -or $hasSmuMod -or $hasNvidiaMod) {
+        foreach ($taskFile in @('AMDFamily17.p', 'Nvidia.p', 'COPYING', 'source-0.2.11.zip')) {
+            if (-not (Test-Path -LiteralPath (Join-Path $taskPawnSource $taskFile))) {
+                throw "PawnIO module license/source missing ($taskFile). Run scripts/prepare-cpu-module.ps1."
+            }
         }
         $taskNoticeDir = Join-Path $taskDist 'third-party\PawnIO.Modules'
         New-Item -ItemType Directory -Force -Path $taskNoticeDir | Out-Null
-        Copy-Item -LiteralPath (Join-Path $taskCpuSource 'AMDFamily17.p'), (Join-Path $taskCpuSource 'COPYING'), (Join-Path $taskCpuSource 'source-0.2.11.zip') -Destination $taskNoticeDir
-        # The embedded RyzenSMU module comes from the same LGPL release.
-        if ($taskSmu -and (Test-Path -LiteralPath (Join-Path $taskCpuSource 'RyzenSMU.p'))) { Copy-Item -LiteralPath (Join-Path $taskCpuSource 'RyzenSMU.p') -Destination $taskNoticeDir }
+        Copy-Item -LiteralPath (Join-Path $taskPawnSource 'AMDFamily17.p'), (Join-Path $taskPawnSource 'Nvidia.p'), (Join-Path $taskPawnSource 'COPYING'), (Join-Path $taskPawnSource 'source-0.2.11.zip') -Destination $taskNoticeDir
+        if ($hasSmuMod -and (Test-Path -LiteralPath (Join-Path $taskPawnSource 'RyzenSMU.p'))) {
+            Copy-Item -LiteralPath (Join-Path $taskPawnSource 'RyzenSMU.p') -Destination $taskNoticeDir
+        }
         Copy-Item -LiteralPath (Join-Path $taskRepo 'docs\CPU_SENSORS.md') -Destination $taskNoticeDir
     }
 
-    # Installation package: installer, double-click wrapper, licenses and recovery guide.
-    Copy-Item -LiteralPath (Join-Path $taskRepo 'scripts\install-app.ps1'), (Join-Path $taskRepo 'scripts\install-startup.ps1'), (Join-Path $taskRepo 'scripts\install-fan-service.ps1') -Destination $taskDist
+    # Core installer, PawnIO 2.2.0 driver installer, service/startup scripts, double-click wrapper, and docs.
+    Copy-Item -LiteralPath `
+        (Join-Path $taskRepo 'scripts\install-app.ps1'), `
+        (Join-Path $taskRepo 'scripts\install-pawnio.ps1'), `
+        (Join-Path $taskRepo 'scripts\install-service.ps1'), `
+        (Join-Path $taskRepo 'scripts\install-startup.ps1') -Destination $taskDist
+
     Set-Content -LiteralPath (Join-Path $taskDist 'Install.cmd') -Encoding ASCII -Value @(
         '@echo off',
-        'powershell.exe -NoProfile -ExecutionPolicy Bypass -File "%~dp0install-app.ps1" %*',
+        'setlocal',
+        'set "PAWN_ARG="',
+        'sc query PawnIO >nul 2>&1',
+        'if errorlevel 1 (',
+        '  echo.',
+        '  echo PawnIO 2.2.0 kernel driver was not detected.',
+        '  echo PawnIO enables AMD CPU sensors, SMU tuning, and NVIDIA RTX 50 GPU Hotspot.',
+        '  choice /C YN /N /M "Install official signed PawnIO 2.2.0 driver automatically? [Y/N]: "',
+        '  if not errorlevel 2 set "PAWN_ARG=-InstallPawnIO"',
+        ')',
+        'powershell.exe -NoProfile -ExecutionPolicy Bypass -File "%~dp0install-app.ps1" %PAWN_ARG% %*',
         'if errorlevel 1 pause'
     )
-    Copy-Item -LiteralPath (Join-Path $taskRepo 'LICENSE'), (Join-Path $taskRepo 'THIRD_PARTY.md'), (Join-Path $taskRepo 'docs\RECOVERY.md'), (Join-Path $taskRepo 'docs\HARDWARE_MATRIX.md'), (Join-Path $taskRepo 'docs\SYSTEM_CONTROLS.md'), (Join-Path $taskRepo 'docs\FAN_HANDOVER.md'), (Join-Path $taskRepo 'docs\VALIDATION.md') -Destination $taskDist
 
-    Copy-Item -LiteralPath (Join-Path $taskRepo 'docs\POWER_LIFECYCLE.md') -Destination $taskDist
-    Copy-Item -LiteralPath (Join-Path $taskRepo 'docs\HP_CONTROL.md') -Destination $taskDist
-    $taskReleaseNotes = Join-Path $taskRepo ('docs\releases\' + $taskVersion + '.md')
-    if (Test-Path -LiteralPath $taskReleaseNotes) { Copy-Item -LiteralPath $taskReleaseNotes -Destination (Join-Path $taskDist 'RELEASE_NOTES.md') }
+    Copy-Item -LiteralPath `
+        (Join-Path $taskRepo 'LICENSE'), `
+        (Join-Path $taskRepo 'README.md'), `
+        (Join-Path $taskRepo 'docs\RECOVERY.md'), `
+        (Join-Path $taskRepo 'docs\HARDWARE_MATRIX.md'), `
+        (Join-Path $taskRepo 'docs\SYSTEM_CONTROLS.md'), `
+        (Join-Path $taskRepo 'docs\FAN_HANDOVER.md'), `
+        (Join-Path $taskRepo 'docs\POWER_LIFECYCLE.md'), `
+        (Join-Path $taskRepo 'docs\HP_CONTROL.md') -Destination $taskDist
 
-    # License texts of every crate linked into the Windows executable, from the
-    # locked graph. Build-only and dev-only dependencies are excluded.
+    # License texts of every crate linked into glph.exe and glph-service.exe.
     $taskPackages = @{}
     foreach ($taskPackage in $taskMetadata.packages) { $taskPackages[$taskPackage.id] = $taskPackage }
     $taskNodes = @{}
     foreach ($taskNode in $taskMetadata.resolve.nodes) { $taskNodes[$taskNode.id] = $taskNode }
-    $taskRoot = ($taskMetadata.packages | Where-Object { $_.name -eq 'omen-hub-plus-plus' }).id
     $taskSeen = @{}
     $taskPending = [Collections.Generic.Stack[string]]::new()
-    $taskPending.Push($taskRoot)
+    foreach ($rootName in @('glph', 'glph-service')) {
+        $rootPkg = $taskMetadata.packages | Where-Object { $_.name -eq $rootName }
+        if ($null -ne $rootPkg) { $taskPending.Push($rootPkg.id) }
+    }
     while ($taskPending.Count -gt 0) {
         $taskId = $taskPending.Pop()
         if ($taskSeen.ContainsKey($taskId)) { continue }
@@ -87,7 +126,7 @@ try {
     }
     $taskRustNotices = Join-Path $taskDist 'third-party\rust'
     New-Item -ItemType Directory -Force -Path $taskRustNotices | Out-Null
-    $taskRows = @('# Rust dependencies', '', 'Crates in the locked graph of the Windows executable, including compile-time procedural macros. License files are copied from each crate source.', '', '| Crate | Version | License | License files |', '| --- | --- | --- | --- |')
+    $taskRows = @('# Rust dependencies', '', 'Crates in the locked graph of `glph.exe` and `glph-service.exe`, including compile-time procedural macros. License files are copied from each crate source.', '', '| Crate | Version | License | License files |', '| --- | --- | --- | --- |')
     $taskMissing = @()
     foreach ($taskId in ($taskSeen.Keys | Sort-Object { $taskPackages[$_].name }, { $taskPackages[$_].version })) {
         if ($taskMetadata.workspace_members -contains $taskId) { continue }
@@ -112,6 +151,7 @@ try {
     Copy-Item -LiteralPath (Join-Path $taskRepo 'third-party\Slint') -Destination (Join-Path $taskDist 'third-party\Slint') -Recurse
 
     $taskHash = (Get-FileHash -LiteralPath $taskOutput -Algorithm SHA256).Hash
+    $taskServiceHash = (Get-FileHash -LiteralPath $taskServiceOutput -Algorithm SHA256).Hash
     $taskCommit = $null
     $taskDirty = $null
     if (Test-Path -LiteralPath (Join-Path $taskRepo '.git')) {
@@ -122,41 +162,54 @@ try {
     }
     [ordered]@{
         schema = 1
-        product = 'Omen Hub++'
+        product = 'GLPH'
         version = $taskVersion
         target = 'x86_64-pc-windows-msvc'
         source_commit = $taskCommit
         source_dirty = $taskDirty
         binary_sha256 = $taskHash
+        service_sha256 = $taskServiceHash
         ui_framework = [ordered]@{ name = 'Slint'; version = ($taskMetadata.packages | Where-Object { $_.name -eq 'slint' } | Select-Object -First 1 -ExpandProperty version) }
         developer_mcp = $false
-        cpu_sensor_module = Test-Path -LiteralPath (Join-Path $taskModules 'AMDFamily17.bin')
-        cpu_smu_module = $taskSmu
+        cpu_sensor_module = $hasCpuMod
+        cpu_smu_module = $hasSmuMod
+        nvidia_sensor_module = $hasNvidiaMod
     } | ConvertTo-Json | Set-Content -LiteralPath (Join-Path $taskDist 'build-info.json') -Encoding UTF8
-    $taskZip = Join-Path $taskRepo "target\OmenHubPlusPlus-$taskVersion-x64.zip"
+
+    $taskZip = Join-Path $taskRepo "target\GLPH-$taskVersion-win64.zip"
     if (Test-Path -LiteralPath $taskZip) { Remove-Item -LiteralPath $taskZip }
     Get-ChildItem -Recurse -LiteralPath $taskDist | Where-Object { $_.LastWriteTime.Year -lt 1980 } | ForEach-Object { $_.LastWriteTime = (Get-Date) }
     Compress-Archive -Path (Join-Path $taskDist '*') -DestinationPath $taskZip
-    # Keep the familiar local output current without including unrelated dist
-    # files in the archive. Only the clean staging directory is packaged.
-    $taskLocalDist = Join-Path $taskRepo 'dist'
-    if (-not $SkipLocalDist) { New-Item -ItemType Directory -Force -Path $taskLocalDist | Out-Null }
-    foreach ($taskEntry in $(if (-not $SkipLocalDist) { Get-ChildItem -LiteralPath $taskDist -Force })) {
-        $taskDestination = Join-Path $taskLocalDist $taskEntry.Name
-        # An already running, byte-identical executable need not be opened
-        # for writing just to refresh documentation/package receipts. A changed
-        # locked executable still fails explicitly; no controller is stopped.
-        if (-not $taskEntry.PSIsContainer -and $taskEntry.Name -eq 'Omen Hub++.exe' -and
-            (Test-Path -LiteralPath $taskDestination -PathType Leaf) -and
-            (Get-FileHash -LiteralPath $taskEntry.FullName -Algorithm SHA256).Hash -eq
-            (Get-FileHash -LiteralPath $taskDestination -Algorithm SHA256).Hash) { continue }
-        Copy-Item -LiteralPath $taskEntry.FullName -Destination $taskLocalDist -Recurse -Force
+
+    # Package optional standalone HP OMEN Control plugin (.glph) for the same release.
+    & (Join-Path $taskRepo 'scripts\package-plugins.ps1') | Out-Null
+    $omenManifest = Get-Content -LiteralPath (Join-Path $taskRepo 'plugins\hp-omen-control\plugin.json') -Raw | ConvertFrom-Json
+    $omenPluginVersion = $omenManifest.version
+    $omenPluginOut = Join-Path $taskRepo "target\hp-omen-control-$omenPluginVersion.glph"
+    Copy-Item -LiteralPath (Join-Path $taskRepo 'plugins\hp-omen-control.glph') -Destination $omenPluginOut -Force
+    $omenPluginHash = (Get-FileHash -LiteralPath $omenPluginOut -Algorithm SHA256).Hash
+
+    if (-not $SkipLocalDist) {
+        $taskLocalDist = Join-Path $taskRepo 'dist'
+        New-Item -ItemType Directory -Force -Path $taskLocalDist | Out-Null
+        foreach ($taskEntry in Get-ChildItem -LiteralPath $taskDist -Force) {
+            $taskDestination = Join-Path $taskLocalDist $taskEntry.Name
+            if (-not $taskEntry.PSIsContainer -and $taskEntry.Name -in @('glph.exe','glph-service.exe') -and
+                (Test-Path -LiteralPath $taskDestination -PathType Leaf) -and
+                (Get-FileHash -LiteralPath $taskEntry.FullName -Algorithm SHA256).Hash -eq
+                (Get-FileHash -LiteralPath $taskDestination -Algorithm SHA256).Hash) { continue }
+            Copy-Item -LiteralPath $taskEntry.FullName -Destination $taskLocalDist -Recurse -Force
+        }
     }
-    $taskChecksum = Join-Path $taskRepo "target\OmenHubPlusPlus-$taskVersion-SHA256SUMS.txt"
+
+    $taskChecksum = Join-Path $taskRepo "target\GLPH-$taskVersion-SHA256SUMS.txt"
     $taskZipHash = (Get-FileHash -LiteralPath $taskZip -Algorithm SHA256).Hash
-    $taskSums = $taskHash.ToLowerInvariant() + '  Omen Hub++.exe' + "`n"
+    $taskSums = $taskHash.ToLowerInvariant() + '  glph.exe' + "`n"
+    $taskSums += $taskServiceHash.ToLowerInvariant() + '  glph-service.exe' + "`n"
     $taskSums += $taskZipHash.ToLowerInvariant() + '  ' + [IO.Path]::GetFileName($taskZip) + "`n"
-    # Setup.exe from the same staging directory, when Inno Setup 6 is installed.
+    $taskSums += $omenPluginHash.ToLowerInvariant() + '  ' + [IO.Path]::GetFileName($omenPluginOut) + "`n"
+
+    # Optional Setup.exe when Inno Setup 6 is installed.
     $taskSetup = $null
     $taskIscc = @(
         (Join-Path ${env:ProgramFiles(x86)} 'Inno Setup 6\ISCC.exe'),
@@ -164,21 +217,24 @@ try {
         (Join-Path $env:LOCALAPPDATA 'Programs\Inno Setup 6\ISCC.exe')
     ) | Where-Object { Test-Path -LiteralPath $_ -PathType Leaf } | Select-Object -First 1
     if ($taskIscc) {
-        & $taskIscc /Q "/DAppVersion=$taskVersion" "/DStageDir=$taskDist" "/O$(Join-Path $taskRepo 'target')" (Join-Path $taskRepo 'installer\OmenHubPlusPlus.iss')
+        & $taskIscc /Q "/DAppVersion=$taskVersion" "/DStageDir=$taskDist" "/O$(Join-Path $taskRepo 'target')" (Join-Path $taskRepo 'installer\GLPH.iss')
         if ($LASTEXITCODE -ne 0) { throw 'Installer build failed.' }
-        $taskSetup = Join-Path $taskRepo "target\OmenHubPlusPlus-$taskVersion-Setup.exe"
+        $taskSetup = Join-Path $taskRepo "target\GLPH-$taskVersion-Setup.exe"
         $taskSums += (Get-FileHash -LiteralPath $taskSetup -Algorithm SHA256).Hash.ToLowerInvariant() + '  ' + [IO.Path]::GetFileName($taskSetup) + "`n"
-        if (-not $SkipLocalDist) { Copy-Item -LiteralPath $taskSetup -Destination $taskLocalDist -Force }
-    } else {
-        Write-Warning 'Inno Setup 6 not found; the Setup.exe was not built (winget install JRSoftware.InnoSetup).'
+        if (-not $SkipLocalDist) { Copy-Item -LiteralPath $taskSetup -Destination (Join-Path $taskRepo 'dist') -Force }
     }
-    [IO.File]::WriteAllText($taskChecksum,$taskSums,[Text.UTF8Encoding]::new($false))
+    [IO.File]::WriteAllText($taskChecksum, $taskSums, [Text.UTF8Encoding]::new($false))
+
     [pscustomobject]@{
-        File = $(if ($SkipLocalDist) { Join-Path $taskDist 'Omen Hub++.exe' } else { Join-Path $taskLocalDist 'Omen Hub++.exe' })
+        Version = $taskVersion
+        File = $taskOutput
         Bytes = (Get-Item -LiteralPath $taskOutput).Length
         SHA256 = $taskHash
+        ServiceSHA256 = $taskServiceHash
         Package = $taskZip
         PackageSHA256 = $taskZipHash
+        OmenPlugin = $omenPluginOut
+        OmenPluginSHA256 = $omenPluginHash
         Setup = $taskSetup
         Checksums = $taskChecksum
     } | Format-List

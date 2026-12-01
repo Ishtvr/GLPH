@@ -120,7 +120,7 @@ impl Host {
                 .iter()
                 .zip(preset_fields::fields())
                 .find(|(_, f)| f.feature == Feature::GpuVfCurve)
-                .and_then(|(d, _)| d.included.then(|| d.value.clone()));
+                .map(|(d, _)| d.value.clone());
             let is_legacy = matches!(
                 value.as_ref(),
                 Some(Value::VfCurve(pts))

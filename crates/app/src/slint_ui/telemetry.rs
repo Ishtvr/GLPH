@@ -1,5 +1,6 @@
-//! Presentation adapter for the live Overview temperature graph and sensor table.
+//! Presentation adapter for the unified Overview telemetry strip and dedicated Telemetrie tab.
 use super::*;
+use glph_core::CpuHardwareStatus;
 use glph_core::telemetry_history::{
     CurrentMetrics, HistorySample, HistoryWindow, TemperatureHistory,
 };
@@ -7,12 +8,26 @@ use std::fmt::Write;
 use std::time::Duration;
 
 const DASH: &str = "—";
+/// Maximum SVG curve points emitted per series so 15 min @ 250 ms (3 600 samples)
+/// stays silky smooth on the Slint software renderer.
+const MAX_SVG_POINTS: usize = 240;
+
+const ROW_LIVE: i32 = 0;
+const ROW_MUTED: i32 = 1;
+const ROW_UNSUPPORTED: i32 = 2;
+const ROW_WARNING: i32 = 3;
 
 pub(super) struct TelemetryUiState {
     history: TemperatureHistory,
     window: HistoryWindow,
     y_ticks: Rc<VecModel<TelemetryTick>>,
     x_ticks: Rc<VecModel<TelemetryTick>>,
+    cpu_thermal_rows: Rc<VecModel<SensorMetricRow>>,
+    cpu_power_rows: Rc<VecModel<SensorMetricRow>>,
+    cpu_clock_rows: Rc<VecModel<SensorMetricRow>>,
+    gpu_thermal_rows: Rc<VecModel<SensorMetricRow>>,
+    gpu_power_rows: Rc<VecModel<SensorMetricRow>>,
+    gpu_memory_rows: Rc<VecModel<SensorMetricRow>>,
 }
 
 impl Default for TelemetryUiState {
@@ -28,6 +43,12 @@ impl TelemetryUiState {
             window: HistoryWindow::Min5,
             y_ticks: Rc::new(VecModel::default()),
             x_ticks: Rc::new(VecModel::default()),
+            cpu_thermal_rows: Rc::new(VecModel::default()),
+            cpu_power_rows: Rc::new(VecModel::default()),
+            cpu_clock_rows: Rc::new(VecModel::default()),
+            gpu_thermal_rows: Rc::new(VecModel::default()),
+            gpu_power_rows: Rc::new(VecModel::default()),
+            gpu_memory_rows: Rc::new(VecModel::default()),
         }
     }
 
@@ -36,10 +57,33 @@ impl TelemetryUiState {
         state.set_window_index(self.window.index());
         state.set_y_ticks(self.y_ticks.clone().into());
         state.set_x_ticks(self.x_ticks.clone().into());
+        state.set_cpu_thermal_rows(self.cpu_thermal_rows.clone().into());
+        state.set_cpu_power_rows(self.cpu_power_rows.clone().into());
+        state.set_cpu_clock_rows(self.cpu_clock_rows.clone().into());
+        state.set_gpu_thermal_rows(self.gpu_thermal_rows.clone().into());
+        state.set_gpu_power_rows(self.gpu_power_rows.clone().into());
+        state.set_gpu_memory_rows(self.gpu_memory_rows.clone().into());
         sync_ticks(&self.y_ticks, build_y_ticks(50.0, 90.0));
         sync_ticks(&self.x_ticks, build_x_ticks(self.window));
         state.set_cpu_peak_text(format_peak(None).into());
         state.set_gpu_peak_text(format_peak(None).into());
+        state.set_status_pill_kind(1);
+        state.set_status_pill_text(t("telemetry.status_paused").into());
+    }
+
+    pub(super) fn set_paused(&self, w: &AppWindow, paused: bool) {
+        let state = w.global::<TelemetryState>();
+        if state.get_telemetry_paused() != paused {
+            state.set_telemetry_paused(paused);
+        }
+        if paused {
+            state.set_status_pill_kind(1);
+            set_if_changed(
+                state.get_status_pill_text(),
+                |v| state.set_status_pill_text(v),
+                t("telemetry.status_paused").to_owned(),
+            );
+        }
     }
 
     pub(super) fn select_window(&mut self, w: &AppWindow, index: i32) {
@@ -66,8 +110,11 @@ impl TelemetryUiState {
         let gpu_end = s
             .gpu
             .as_ref()
-            .and_then(|g| g.temperature_c)
-            .map_or(64.0_f32, |v| v as f32);
+            .and_then(|g| {
+                g.temperature_exact_c
+                    .or_else(|| g.temperature_c.map(|v| v as f32))
+            })
+            .unwrap_or(64.0_f32);
         let total_points = 61usize;
         for i in 0..total_points {
             let t = i as f32 / (total_points - 1) as f32;
@@ -114,7 +161,53 @@ impl TelemetryUiState {
             |v| state.set_hardware_summary(v),
             summary,
         );
+        set_if_changed(
+            state.get_cpu_model_short(),
+            |v| state.set_cpu_model_short(v),
+            cpu_name.to_owned(),
+        );
+        set_if_changed(
+            state.get_gpu_model_short(),
+            |v| state.set_gpu_model_short(v),
+            gpu_name.to_owned(),
+        );
 
+        // Global status pill & bridge warning banner
+        let (pill_kind, pill_text, warning_text) = if s.telemetry_paused {
+            (1, t("telemetry.status_paused").to_owned(), String::new())
+        } else if let CpuHardwareStatus::Error(detail) = &s.cpu_hardware_status {
+            (
+                2,
+                t("telemetry.status_disconnected").to_owned(),
+                crate::ui::cpu_error_message(detail).to_owned(),
+            )
+        } else if s.gpu_asleep {
+            (
+                1,
+                t("telemetry.status_gpu_sleeping").to_owned(),
+                String::new(),
+            )
+        } else {
+            (0, t("telemetry.status_active").to_owned(), String::new())
+        };
+        if state.get_telemetry_paused() != s.telemetry_paused {
+            state.set_telemetry_paused(s.telemetry_paused);
+        }
+        if state.get_status_pill_kind() != pill_kind {
+            state.set_status_pill_kind(pill_kind);
+        }
+        set_if_changed(
+            state.get_status_pill_text(),
+            |v| state.set_status_pill_text(v),
+            pill_text,
+        );
+        set_if_changed(
+            state.get_bridge_warning_text(),
+            |v| state.set_bridge_warning_text(v),
+            warning_text,
+        );
+
+        // Hero CPU readouts
         let (cpu_t, cpu_valid) = format_hero_temp(metrics.cpu_temp_c);
         set_if_changed(
             state.get_cpu_temp_value(),
@@ -125,7 +218,43 @@ impl TelemetryUiState {
             state.set_cpu_temp_valid(cpu_valid);
         }
 
-        let (gpu_t, gpu_valid) = format_hero_temp(metrics.gpu_temp_c);
+        let cpu_hw = s.cpu.as_ref().and_then(|c| c.hardware.as_ref());
+        let vcore_short = format_volts(cpu_hw.and_then(|h| h.vcore_v));
+        set_if_changed(
+            state.get_cpu_voltage_short(),
+            |v| state.set_cpu_voltage_short(v),
+            vcore_short,
+        );
+
+        // Hero GPU readouts & sleeping state
+        let gpu_state = if s.gpu_asleep {
+            1
+        } else if s.gpu.is_none() {
+            2
+        } else {
+            0
+        };
+        if state.get_gpu_state() != gpu_state {
+            state.set_gpu_state(gpu_state);
+        }
+        let gpu_badge = if s.gpu_asleep {
+            "D3cold".to_owned()
+        } else if let Some(p) = s.gpu.as_ref().and_then(|g| g.pstate) {
+            format!("P{p}")
+        } else {
+            String::new()
+        };
+        set_if_changed(
+            state.get_gpu_state_badge(),
+            |v| state.set_gpu_state_badge(v),
+            gpu_badge,
+        );
+
+        let (gpu_t, gpu_valid) = if s.gpu_asleep {
+            (DASH.to_owned(), false)
+        } else {
+            format_hero_temp(metrics.gpu_temp_c)
+        };
         set_if_changed(
             state.get_gpu_temp_value(),
             |v| state.set_gpu_temp_value(v),
@@ -151,20 +280,83 @@ impl TelemetryUiState {
             format_util_pct(metrics.cpu_util_pct),
         );
 
+        let (gpu_power, gpu_clock, gpu_util, gpu_vram) = if s.gpu_asleep {
+            (
+                DASH.to_owned(),
+                DASH.to_owned(),
+                DASH.to_owned(),
+                DASH.to_owned(),
+            )
+        } else {
+            let g = s.gpu.as_ref();
+            (
+                format_watts(metrics.gpu_watts),
+                format_gpu_clock_mhz(metrics.gpu_clock_mhz),
+                format_util_pct(metrics.gpu_util_pct.map(f32::from)),
+                format_vram_gb(
+                    g.and_then(|g| g.vram_used_mb),
+                    g.and_then(|g| g.vram_total_mb),
+                ),
+            )
+        };
+        set_if_changed(state.get_gpu_power(), |v| state.set_gpu_power(v), gpu_power);
+        set_if_changed(state.get_gpu_clock(), |v| state.set_gpu_clock(v), gpu_clock);
+        set_if_changed(state.get_gpu_util(), |v| state.set_gpu_util(v), gpu_util);
         set_if_changed(
-            state.get_gpu_power(),
-            |v| state.set_gpu_power(v),
-            format_watts(metrics.gpu_watts),
+            state.get_gpu_vram_summary(),
+            |v| state.set_gpu_vram_summary(v),
+            gpu_vram,
+        );
+
+        // Structured CPU detail rows
+        let (cpu_thermal, cpu_power_rows, cpu_clock_rows) = build_cpu_rows(s, &metrics);
+        sync_rows(&self.cpu_thermal_rows, cpu_thermal);
+        sync_rows(&self.cpu_power_rows, cpu_power_rows);
+        sync_rows(&self.cpu_clock_rows, cpu_clock_rows);
+
+        // Structured GPU detail rows
+        let (gpu_thermal, gpu_power_rows, gpu_memory_rows) = build_gpu_rows(s, &metrics);
+        sync_rows(&self.gpu_thermal_rows, gpu_thermal);
+        sync_rows(&self.gpu_power_rows, gpu_power_rows);
+        sync_rows(&self.gpu_memory_rows, gpu_memory_rows);
+
+        // Cooling & Chassis strip
+        set_if_changed(
+            state.get_fan_cpu_rpm(),
+            |v| state.set_fan_cpu_rpm(v),
+            format_rpm(s.cpu_fan_rpm),
         );
         set_if_changed(
-            state.get_gpu_clock(),
-            |v| state.set_gpu_clock(v),
-            format_gpu_clock_mhz(metrics.gpu_clock_mhz),
+            state.get_fan_gpu_rpm(),
+            |v| state.set_fan_gpu_rpm(v),
+            format_rpm(s.gpu_fan_rpm),
+        );
+        let chassis_ir = s
+            .chassis_temp_c
+            .map_or_else(|| DASH.to_owned(), |c| format!("{c} °C"));
+        let chassis_limit = s
+            .chassis_max_temp_c
+            .map_or_else(String::new, |lim| format!("Limit {lim} °C"));
+        set_if_changed(
+            state.get_chassis_ir_temp(),
+            |v| state.set_chassis_ir_temp(v),
+            chassis_ir,
         );
         set_if_changed(
-            state.get_gpu_util(),
-            |v| state.set_gpu_util(v),
-            format_util_pct(metrics.gpu_util_pct.map(f32::from)),
+            state.get_chassis_ir_limit(),
+            |v| state.set_chassis_ir_limit(v),
+            chassis_limit,
+        );
+        let cooling_mode = s
+            .cooling_state
+            .as_deref()
+            .filter(|v| !v.trim().is_empty())
+            .map(ToOwned::to_owned)
+            .unwrap_or_else(|| DASH.to_owned());
+        set_if_changed(
+            state.get_cooling_mode_label(),
+            |v| state.set_cooling_mode_label(v),
+            cooling_mode,
         );
     }
 
@@ -230,6 +422,345 @@ impl TelemetryUiState {
     }
 }
 
+fn metric_row(label: &str, value: String, sub_value: String, state: i32) -> SensorMetricRow {
+    SensorMetricRow {
+        label: label.into(),
+        value: value.into(),
+        sub_value: sub_value.into(),
+        state,
+    }
+}
+
+fn opt_row(label: &str, value: Option<String>, sub_value: String) -> SensorMetricRow {
+    match value {
+        Some(v) => metric_row(label, v, sub_value, ROW_LIVE),
+        None => metric_row(label, DASH.to_owned(), sub_value, ROW_MUTED),
+    }
+}
+
+fn build_cpu_rows(
+    s: &Snapshot,
+    metrics: &CurrentMetrics,
+) -> (
+    Vec<SensorMetricRow>,
+    Vec<SensorMetricRow>,
+    Vec<SensorMetricRow>,
+) {
+    let cpu = s.cpu.as_ref();
+    let hw = cpu.and_then(|c| c.hardware.as_ref());
+
+    let thermal = vec![
+        opt_row(
+            t("telemetry.row_pkg_tctl"),
+            cpu.and_then(|c| c.temperature_c).map(format_temp_1dec),
+            String::new(),
+        ),
+        opt_row(
+            t("telemetry.row_ccd1"),
+            hw.and_then(|h| h.ccd1_temp_c).map(format_temp_1dec),
+            String::new(),
+        ),
+        opt_row(
+            t("telemetry.row_ccd2"),
+            hw.and_then(|h| h.ccd2_temp_c).map(format_temp_1dec),
+            String::new(),
+        ),
+        opt_row(
+            t("telemetry.row_thermal_limit"),
+            hw.and_then(|h| h.thermal_limit_c)
+                .filter(|v| v.is_finite() && *v > 0.0)
+                .map(|v| format!("{} °C", v.round() as i32)),
+            String::new(),
+        ),
+    ];
+
+    let ppt_val = hw
+        .and_then(|h| h.ppt_w)
+        .or_else(|| cpu.and_then(|c| c.package_power_w));
+    let ppt_sub = hw
+        .and_then(|h| h.ppt_limit_w)
+        .filter(|v| v.is_finite() && *v > 0.0)
+        .map_or_else(String::new, |lim| format!("Limit {} W", lim.round() as i32));
+
+    let core_soc = match (
+        hw.and_then(|h| h.core_power_w),
+        hw.and_then(|h| h.soc_power_w),
+    ) {
+        (Some(c), Some(soc)) if c.is_finite() && soc.is_finite() => Some(format!(
+            "{} / {} W",
+            crate::i18n::number(&format!("{c:.1}")),
+            crate::i18n::number(&format!("{soc:.1}"))
+        )),
+        (Some(c), None) if c.is_finite() => Some(format_watts_1dec(c)),
+        _ => None,
+    };
+
+    let tdc_edc = match (hw.and_then(|h| h.tdc_a), hw.and_then(|h| h.edc_a)) {
+        (Some(tdc), Some(edc)) if tdc.is_finite() && edc.is_finite() => {
+            Some(format!("{} / {} A", tdc.round() as i32, edc.round() as i32))
+        }
+        (Some(tdc), None) if tdc.is_finite() => Some(format!("{} A", tdc.round() as i32)),
+        (None, Some(edc)) if edc.is_finite() => Some(format!("{} A", edc.round() as i32)),
+        _ => None,
+    };
+    let tdc_edc_sub = match (
+        hw.and_then(|h| h.tdc_limit_a),
+        hw.and_then(|h| h.edc_limit_a),
+    ) {
+        (Some(tl), Some(el)) if tl.is_finite() && el.is_finite() && tl > 0.0 && el > 0.0 => {
+            format!("Limit {}/{} A", tl.round() as i32, el.round() as i32)
+        }
+        _ => String::new(),
+    };
+
+    let power = vec![
+        opt_row(
+            t("telemetry.row_ppt"),
+            ppt_val.filter(|v| v.is_finite()).map(format_watts_1dec),
+            ppt_sub,
+        ),
+        opt_row(t("telemetry.row_core_soc_power"), core_soc, String::new()),
+        opt_row(t("telemetry.row_tdc_edc"), tdc_edc, tdc_edc_sub),
+    ];
+
+    let avg_clock_sub = hw
+        .and_then(|h| h.effective_clocks.as_ref())
+        .and_then(|clocks| {
+            let vals: Vec<f64> = clocks
+                .processors
+                .iter()
+                .map(|p| p.effective_mhz)
+                .filter(|v| v.is_finite() && *v > 0.0)
+                .collect();
+            (!vals.is_empty()).then(|| vals.iter().sum::<f64>() / vals.len() as f64)
+        })
+        .map(|avg_mhz| {
+            format!(
+                "Ø {} GHz",
+                crate::i18n::number(&format!("{:.2}", avg_mhz / 1000.0))
+            )
+        })
+        .unwrap_or_default();
+
+    let clocks = vec![
+        opt_row(
+            t("telemetry.row_eff_clock"),
+            metrics.cpu_clock_ghz.map(|v| format_cpu_clock_ghz(Some(v))),
+            avg_clock_sub,
+        ),
+        opt_row(
+            t("telemetry.row_vcore"),
+            hw.and_then(|h| h.vcore_v)
+                .filter(|v| v.is_finite() && *v > 0.0)
+                .map(|v| format_volts(Some(v))),
+            String::new(),
+        ),
+        opt_row(
+            t("telemetry.row_vsoc"),
+            hw.and_then(|h| h.soc_v)
+                .filter(|v| v.is_finite() && *v > 0.0)
+                .map(|v| format_volts(Some(v))),
+            String::new(),
+        ),
+        opt_row(
+            t("telemetry.row_cpu_load"),
+            metrics.cpu_util_pct.map(|v| format_util_pct(Some(v))),
+            String::new(),
+        ),
+    ];
+
+    (thermal, power, clocks)
+}
+
+fn build_gpu_rows(
+    s: &Snapshot,
+    metrics: &CurrentMetrics,
+) -> (
+    Vec<SensorMetricRow>,
+    Vec<SensorMetricRow>,
+    Vec<SensorMetricRow>,
+) {
+    let asleep = s.gpu_asleep;
+    let g = (!asleep).then_some(s.gpu.as_ref()).flatten();
+
+    let core_temp_c = g.and_then(|g| {
+        g.temperature_exact_c
+            .map(f64::from)
+            .or_else(|| g.temperature_c.map(f64::from))
+    });
+    let core_temp = core_temp_c.map(format_temp_1dec);
+
+    let hotspot_row = if asleep || g.is_none() {
+        metric_row(
+            t("telemetry.row_gpu_hotspot"),
+            DASH.to_owned(),
+            String::new(),
+            ROW_MUTED,
+        )
+    } else if let Some(hs) = g.and_then(|g| g.hotspot_temp_c) {
+        let hs_f64 = f64::from(hs);
+        let delta_sub = core_temp_c
+            .map(|core| hs_f64 - core)
+            .filter(|delta| delta.is_finite() && *delta >= 0.1)
+            .map(|delta| format!("Δ +{} °C", crate::i18n::number(&format!("{delta:.1}"))))
+            .unwrap_or_default();
+        let row_state = if hs >= 95.0 { ROW_WARNING } else { ROW_LIVE };
+        metric_row(
+            t("telemetry.row_gpu_hotspot"),
+            format_temp_1dec(hs_f64),
+            delta_sub,
+            row_state,
+        )
+    } else {
+        // Honest fallback when neither NVAPI nor PawnIO Blackwell BJT sensors are available.
+        metric_row(
+            t("telemetry.row_gpu_hotspot"),
+            String::new(),
+            String::new(),
+            ROW_UNSUPPORTED,
+        )
+    };
+
+    let mem_junc_row = if asleep || g.is_none() {
+        metric_row(
+            t("telemetry.row_gpu_mem_junc"),
+            DASH.to_owned(),
+            String::new(),
+            ROW_MUTED,
+        )
+    } else if let Some(mt) = g.and_then(|g| g.memory_temp_c) {
+        metric_row(
+            t("telemetry.row_gpu_mem_junc"),
+            format_temp_1dec(f64::from(mt)),
+            String::new(),
+            ROW_LIVE,
+        )
+    } else {
+        metric_row(
+            t("telemetry.row_gpu_mem_junc"),
+            String::new(),
+            String::new(),
+            ROW_UNSUPPORTED,
+        )
+    };
+
+    let thermal = vec![
+        opt_row(t("telemetry.row_gpu_core"), core_temp, String::new()),
+        hotspot_row,
+        mem_junc_row,
+    ];
+
+    let tgp_val = g
+        .and_then(|g| g.enforced_limit_w)
+        .map(|w| format!("{} W", w.round() as i32));
+    let tgp_sub = g
+        .and_then(|g| g.maximum_limit_w.or(g.default_limit_w))
+        .map_or_else(String::new, |max_w| {
+            format!("Max {} W", max_w.round() as i32)
+        });
+
+    let power = vec![
+        opt_row(
+            t("telemetry.row_gpu_power"),
+            g.and_then(|g| g.power_w)
+                .filter(|v| v.is_finite() && *v >= 0.0)
+                .map(format_watts_1dec),
+            String::new(),
+        ),
+        opt_row(t("telemetry.row_gpu_tgp"), tgp_val, tgp_sub),
+        opt_row(
+            t("telemetry.row_gpu_core_clock"),
+            g.and_then(|g| g.clock_mhz)
+                .map(|m| format_gpu_clock_mhz(Some(m))),
+            String::new(),
+        ),
+        opt_row(
+            t("telemetry.row_gpu_mem_clock"),
+            g.and_then(|g| g.memory_clock_mhz)
+                .map(|m| format_gpu_clock_mhz(Some(m))),
+            String::new(),
+        ),
+        opt_row(
+            t("telemetry.row_gpu_voltage"),
+            g.and_then(|g| g.voltage_mv)
+                .filter(|v| v.is_finite() && *v > 0.0)
+                .map(|mv| format!("{} mV", mv.round() as i32)),
+            String::new(),
+        ),
+    ];
+
+    let load_val = if asleep {
+        None
+    } else {
+        match (
+            metrics.gpu_util_pct,
+            g.and_then(|g| g.memory_utilization_percent),
+        ) {
+            (Some(gpu_u), Some(mem_u)) => Some(format!("{gpu_u} % · {mem_u} %")),
+            (Some(gpu_u), None) => Some(format!("{gpu_u} %")),
+            _ => None,
+        }
+    };
+
+    let vram_val = if asleep {
+        None
+    } else {
+        g.and_then(|g| {
+            let text = format_vram_gb(g.vram_used_mb, g.vram_total_mb);
+            (text != DASH).then_some(text)
+        })
+    };
+
+    let (pstate_val, pstate_state) = if asleep {
+        (t("telemetry.sleeping_short").to_owned(), ROW_MUTED)
+    } else if let Some(g) = g {
+        let ps = g
+            .pstate
+            .map_or_else(|| DASH.to_owned(), |p| format!("P{p}"));
+        let (throttle_label, is_warn) = format_throttle(g.throttle_reasons);
+        (
+            format!("{ps} · {throttle_label}"),
+            if is_warn { ROW_WARNING } else { ROW_LIVE },
+        )
+    } else {
+        (DASH.to_owned(), ROW_MUTED)
+    };
+
+    let pcie_val = g.and_then(|g| match (g.pcie_gen, g.pcie_width) {
+        (Some(pcie_gen), Some(width)) if pcie_gen > 0 && width > 0 => {
+            Some(format!("Gen{pcie_gen} ×{width}"))
+        }
+        _ => None,
+    });
+
+    let memory = vec![
+        opt_row(t("telemetry.row_gpu_load"), load_val, String::new()),
+        opt_row(t("telemetry.row_gpu_vram"), vram_val, String::new()),
+        metric_row(
+            t("telemetry.row_gpu_pstate"),
+            pstate_val,
+            String::new(),
+            pstate_state,
+        ),
+        opt_row(t("telemetry.row_gpu_pcie"), pcie_val, String::new()),
+    ];
+
+    (thermal, power, memory)
+}
+
+fn format_throttle(reasons: Option<u64>) -> (&'static str, bool) {
+    let Some(mask) = reasons else {
+        return (t("telemetry.throttle_none"), false);
+    };
+    // Thermal slowdown bits: HW Slowdown (0x8), SW Thermal (0x20), HW Thermal (0x40), HW Power Brake (0x80)
+    const THERMAL_OR_HW_MASK: u64 = 0x08 | 0x20 | 0x40 | 0x80;
+    if mask & THERMAL_OR_HW_MASK != 0 {
+        (t("telemetry.throttle_active"), true)
+    } else {
+        (t("telemetry.throttle_none"), false)
+    }
+}
+
 fn set_if_changed(
     current: slint::SharedString,
     set: impl FnOnce(slint::SharedString),
@@ -249,6 +780,67 @@ fn sync_ticks(model: &VecModel<TelemetryTick>, next: Vec<TelemetryTick>) {
         }
     } else {
         model.set_vec(next);
+    }
+}
+
+fn sync_rows(model: &VecModel<SensorMetricRow>, next: Vec<SensorMetricRow>) {
+    if model.row_count() == next.len() {
+        for (idx, item) in next.into_iter().enumerate() {
+            if model.row_data(idx).as_ref() != Some(&item) {
+                model.set_row_data(idx, item);
+            }
+        }
+    } else {
+        model.set_vec(next);
+    }
+}
+
+pub(crate) fn format_temp_1dec(v: f64) -> String {
+    if v.is_finite() {
+        format!("{} °C", crate::i18n::number(&format!("{v:.1}")))
+    } else {
+        DASH.to_owned()
+    }
+}
+
+pub(crate) fn format_watts_1dec(v: f64) -> String {
+    if v.is_finite() && v >= 0.0 {
+        format!("{} W", crate::i18n::number(&format!("{v:.1}")))
+    } else {
+        DASH.to_owned()
+    }
+}
+
+pub(crate) fn format_volts(value: Option<f64>) -> String {
+    match value {
+        Some(v) if v.is_finite() && v > 0.0 => {
+            format!("{} V", crate::i18n::number(&format!("{v:.3}")))
+        }
+        _ => DASH.to_owned(),
+    }
+}
+
+pub(crate) fn format_vram_gb(used_mb: Option<u32>, total_mb: Option<u32>) -> String {
+    match (used_mb, total_mb) {
+        (Some(u), Some(tot)) if tot > 0 => {
+            let u_gb = f64::from(u) / 1024.0;
+            let t_gb = f64::from(tot) / 1024.0;
+            format!(
+                "{} / {} GB",
+                crate::i18n::number(&format!("{u_gb:.1}")),
+                crate::i18n::number(&format!("{t_gb:.1}"))
+            )
+        }
+        _ => DASH.to_owned(),
+    }
+}
+
+pub(crate) fn format_rpm(rpm: Option<u32>) -> String {
+    let unit = t("telemetry.unit_rpm");
+    match rpm {
+        Some(v) if v >= 1000 => format!("{} {:03} {unit}", v / 1000, v % 1000),
+        Some(v) => format!("{v} {unit}"),
+        None => DASH.to_owned(),
     }
 }
 
@@ -354,8 +946,50 @@ pub(crate) struct SeriesPath {
     pub(crate) last_point: Option<(f32, f32)>,
 }
 
+/// Decimates a contiguous point segment to at most `max_pts` vertices while
+/// preserving first, last, and local min/max extrema per bucket so spikes never disappear.
+fn decimate_segment(pts: Vec<(f32, f32)>, max_pts: usize) -> Vec<(f32, f32)> {
+    let n = pts.len();
+    if n <= max_pts || max_pts < 4 {
+        return pts;
+    }
+    let interior = n - 2;
+    let buckets = ((max_pts - 2) / 2).max(1);
+    let mut out = Vec::with_capacity(max_pts);
+    out.push(pts[0]);
+    for b in 0..buckets {
+        let start = 1 + (b * interior) / buckets;
+        let end = 1 + ((b + 1) * interior) / buckets;
+        if start >= end {
+            continue;
+        }
+        let mut min_idx = start;
+        let mut max_idx = start;
+        for (idx, pt) in pts.iter().enumerate().take(end).skip(start) {
+            if pt.1 < pts[min_idx].1 {
+                min_idx = idx;
+            }
+            if pt.1 > pts[max_idx].1 {
+                max_idx = idx;
+            }
+        }
+        if min_idx == max_idx {
+            out.push(pts[min_idx]);
+        } else if min_idx < max_idx {
+            out.push(pts[min_idx]);
+            out.push(pts[max_idx]);
+        } else {
+            out.push(pts[max_idx]);
+            out.push(pts[min_idx]);
+        }
+    }
+    out.push(pts[n - 1]);
+    out
+}
+
 /// Builds smooth monotone cubic Bézier (`C`) SVG commands (zero overshoot) for a
-/// temperature series, cleanly splitting segments across missing (`None`) gaps.
+/// temperature series, cleanly splitting segments across missing (`None`) gaps
+/// and large time discontinuities (e.g. tray pause), and decimating to `<= 240` points.
 pub(crate) fn build_series_paths(
     samples: &[HistorySample],
     y_min: f32,
@@ -366,21 +1000,34 @@ pub(crate) fn build_series_paths(
     let mut segments: Vec<Vec<(f32, f32)>> = Vec::new();
     let mut current: Vec<(f32, f32)> = Vec::new();
     let mut last_point = None;
+    let mut prev_age_s: Option<f64> = None;
 
     for sample in samples {
         if let Some(temp) = extract(sample).filter(|v| v.is_finite()) {
+            // Split segment on large pause gap (> 15 s) so tray resume never draws a fake diagonal.
+            if let Some(prev_age) = prev_age_s
+                && (prev_age - sample.age_s) > 15.0
+                && !current.is_empty()
+            {
+                segments.push(std::mem::take(&mut current));
+            }
             let xn = sample.x_norm.clamp(0.0, 1.0);
             let yn = ((temp - y_min) / span).clamp(0.0, 1.0);
             current.push((xn * 1000.0, (1.0 - yn) * 1000.0));
             last_point = Some((xn, yn));
-        } else if !current.is_empty() {
-            segments.push(std::mem::take(&mut current));
+            prev_age_s = Some(sample.age_s);
+        } else {
+            if !current.is_empty() {
+                segments.push(std::mem::take(&mut current));
+            }
+            prev_age_s = None;
         }
     }
     if !current.is_empty() {
         segments.push(current);
     }
 
+    let total_pts: usize = segments.iter().map(Vec::len).sum();
     let mut line_path = String::new();
     let mut area_path = String::new();
 
@@ -388,6 +1035,12 @@ pub(crate) fn build_series_paths(
         if seg.len() < 2 {
             continue;
         }
+        let budget = if total_pts > MAX_SVG_POINTS {
+            ((seg.len() * MAX_SVG_POINTS) / total_pts).max(4)
+        } else {
+            seg.len()
+        };
+        let seg = decimate_segment(seg, budget);
         let seg_cmd = monotone_cubic_segment(&seg);
         if !line_path.is_empty() {
             line_path.push(' ');
@@ -508,7 +1161,11 @@ mod tests {
 
     #[test]
     fn x_axis_ticks_are_strictly_duration_never_wall_clock() {
-        for window in [HistoryWindow::Sec60, HistoryWindow::Min5] {
+        for window in [
+            HistoryWindow::Sec60,
+            HistoryWindow::Min5,
+            HistoryWindow::Min15,
+        ] {
             let ticks = build_x_ticks(window);
             assert_eq!(ticks.len(), 5);
             assert!((ticks[0].position - 0.0).abs() < 1e-5);
@@ -527,7 +1184,7 @@ mod tests {
     }
 
     #[test]
-    fn series_paths_split_across_gaps_and_stay_in_viewbox() {
+    fn series_paths_split_across_gaps_and_decimate_large_windows() {
         let samples = vec![
             HistorySample {
                 age_s: 60.0,
@@ -566,5 +1223,45 @@ mod tests {
         let (lx, ly) = path.last_point.expect("last point");
         assert!((lx - 1.0).abs() < 1e-5);
         assert!((ly - 0.625).abs() < 1e-5);
+
+        // 15 min @ 250 ms = 3600 points must decimate to <= MAX_SVG_POINTS curves.
+        let dense: Vec<HistorySample> = (0..3600)
+            .map(|i| {
+                let x = i as f32 / 3599.0;
+                HistorySample {
+                    age_s: (3599 - i) as f64 * 0.25,
+                    x_norm: x,
+                    cpu_temp_c: Some(60.0 + (x * 20.0).sin() * 10.0),
+                    gpu_temp_c: None,
+                }
+            })
+            .collect();
+        let decimated = build_series_paths(&dense, 40.0, 90.0, |s| s.cpu_temp_c);
+        assert!(decimated.line_path.matches(" C ").count() <= MAX_SVG_POINTS);
+    }
+
+    #[test]
+    fn gpu_hotspot_row_shows_delta_and_warns_above_95c() {
+        let mut snap = Snapshot {
+            gpu: Some(glph_core::GpuSample {
+                name: "NVIDIA GeForce RTX 5070 Laptop GPU".into(),
+                temperature_c: Some(64),
+                temperature_exact_c: Some(64.2),
+                hotspot_temp_c: Some(74.8),
+                memory_temp_c: Some(68.0),
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        let metrics = CurrentMetrics::from_snapshot(&snap);
+        let (thermal, _, _) = build_gpu_rows(&snap, &metrics);
+        assert_eq!(thermal[1].state, ROW_LIVE);
+        assert!(thermal[1].value.as_str().contains("74"));
+        assert!(thermal[1].sub_value.as_str().starts_with("Δ +10"));
+
+        snap.gpu.as_mut().unwrap().hotspot_temp_c = Some(98.5);
+        let (hot_thermal, _, _) = build_gpu_rows(&snap, &metrics);
+        assert_eq!(hot_thermal[1].state, ROW_WARNING);
+        assert!(hot_thermal[1].sub_value.as_str().starts_with("Δ +34"));
     }
 }

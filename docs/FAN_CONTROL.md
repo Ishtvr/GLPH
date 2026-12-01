@@ -35,7 +35,7 @@ The current controller permits Max-Fan sign-in authorization and has `requires_a
 
 ## Cooling helper and quick choices
 
-The own “fan service” is a protected elevated **scheduled-task helper**, not a kernel driver or an interactive Windows service UI. Its fixed task is `OmenHubPP-Fan-<SID>`, running `Omen Hub++ Fan.exe fan-service` from the installation directory.
+The own “fan service” is a protected elevated **scheduled-task helper**, not a kernel driver or an interactive Windows service UI. Its fixed task is `OmenHubPP-Fan-<SID>`, running `GLPH Fan.exe fan-service` from the installation directory.
 
 | Choice | Meaning |
 | --- | --- |

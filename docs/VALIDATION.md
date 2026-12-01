@@ -38,7 +38,7 @@ no new hardware write path.
   One German run timed out in the long-dropdown keyboard step and one English
   run found the window shrunk to 50 px; both passed when repeated twice.
 - Read on the device (22 November 2026, on AC, nothing written):
-  - Crash record: `Omen Hub++.exe` 0.10.0 at 10:41:10, access violation in
+  - Crash record: `glph.exe` 0.10.0 at 10:41:10, access violation in
     `nvml.dll` 8.17.16.2114 at `+0xfd6e0`; the same signature on 5 November with
     0.9.0. Ghidra shows a five-try read loop at that address. The faulting thread
     is the keep-preset thread. A probe that keeps one NVML session while others
@@ -237,7 +237,7 @@ Earlier resource samples keep their original builds and scopes.
 
 The controlled 17 November handover deployed source
 **c81241f0400be7f5124911903d1d7c57a4fc60ee** to
-`D:\Omen Gaming Hub Rewrite\dist\Omen Hub++.exe`. The Desktop link retains that
+`D:\Omen Gaming Hub Rewrite\dist\glph.exe`. The Desktop link retains that
 target, `--show` and the dist working directory. The normal GUI was observed visible
 from this exact executable and returned visibly after a normal close-to-tray cycle.
 The link's metadata and direct qualified target were verified; the `.lnk` itself
@@ -378,7 +378,7 @@ presentation latency. The idle gate still creates no periodic repaint loop.
 After the user saved the open draft, the old GUI and its own reader exited
 through the application's normal shutdown. The tested artifact from source
 **1ccbae3f2f200f0b571fc47d26b2c418a703aeb0** was deployed to
-`D:\Omen Gaming Hub Rewrite\dist\Omen Hub++.exe`; the Desktop link retains that
+`D:\Omen Gaming Hub Rewrite\dist\glph.exe`; the Desktop link retains that
 target, `--show` and its dist working directory. This deployment record is a
 documentation follow-up; the release tag, package and build-info identify that
 immutable artifact, with the executable hash above.
@@ -504,7 +504,7 @@ The release executable has SHA-256 **`B00BC0B101D9F6F82F5B35587EA952DDB48D3F0989
 | `cargo test --workspace --locked` | **295 passed**: 152 Core / 86 Platform / 57 App; one manual timing test ignored |
 | Guardian real-process/file fixtures | **14 passed**, without real services/drivers |
 | `cargo clippy --workspace --all-targets --locked -- -D warnings` | Passed |
-| `cargo build --release --locked -p omen-hub-plus-plus` | Passed with both prepared CPU modules |
+| `cargo build --release --locked -p glph` | Passed with both prepared CPU modules |
 | New regressions | High priority readback; foreground/background lease contention; old/reapplied/pending/disabled hold revisions; exclusion of skipped targets; complete rather than partial verification; stale observations after coupled correction |
 | PowerShell diagnostic/build scripts | Parser checks passed; package/launch checks recorded below |
 
@@ -574,7 +574,7 @@ Detailed payloads, build hashes and timestamps remain in the [historical log](hi
 
 On 24 October an earlier build plus its paused reader and existing active fan helper totaled **48.76 MB** tray working set after sensor activation/two returns. The short sample used no working-set trimming and counted shared pages per process. This is close to the **50-MB total resident target**, not a current-build or long-term acceptance.
 
-At the 29 October read-only installation check, `%ProgramFiles%/OmenHubPlusPlus/Omen Hub++.exe` still reported version **0.1.0**, **2,753,536 bytes**, SHA-256 **`A0F4113A2FF0F1C3A2E4D02105FC1F2C56B51F94BC9E8F377FBD3A617C42834C`**. Building source does not update that copy, the fan helper or an existing protected sign-in approval.
+At the 29 October read-only installation check, `%ProgramFiles%/GLPH/glph.exe` still reported version **0.1.0**, **2,753,536 bytes**, SHA-256 **`A0F4113A2FF0F1C3A2E4D02105FC1F2C56B51F94BC9E8F377FBD3A617C42834C`**. Building source does not update that copy, the fan helper or an existing protected sign-in approval.
 
 ## Release status and pending acceptance
 

@@ -82,7 +82,7 @@ impl ClockReader {
             let start = Instant::now();
             let actual_cycles = read_cell(driver, Read::ActualCycles)?;
             let acquisition = start.elapsed();
-            if acquisition > Duration::from_millis(10) {
+            if acquisition > Duration::from_millis(25) {
                 return Err("CPU clock counter acquisition exceeded its timing bound".into());
             }
             if reference_cycles == u64::MAX || actual_cycles == u64::MAX {
@@ -98,7 +98,7 @@ impl ClockReader {
             });
         }
         affinity.restore()?;
-        if sweep_start.elapsed() > Duration::from_millis(100) {
+        if sweep_start.elapsed() > Duration::from_millis(250) {
             return Err("CPU clock acquisition sweep exceeded its timing bound".into());
         }
         self.observe(current)

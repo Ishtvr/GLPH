@@ -43,7 +43,7 @@ Job independence uses the explicit Windows process/job contract. A prohibited in
 ## Inspection and recovery
 
 ```powershell
-& "$env:ProgramFiles\OmenHubPlusPlus\Omen Hub++.exe" hp-control-status
+& "$env:ProgramFiles\GLPH\glph.exe" hp-control-status
 ```
 
 This is read-only. Unelevated full identity audit can correctly return access denied. It must not be labeled successful.

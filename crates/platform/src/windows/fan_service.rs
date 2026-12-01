@@ -48,6 +48,8 @@ const GPU_IDLE_C: i32 = 60;
 const GPU_IDLE_POLL: Duration = Duration::from_secs(30);
 /// The chassis sensor is a firmware call; the OMEN Hub reads it every 30 s.
 const IR_POLL: Duration = Duration::from_secs(10);
+/// Read-only HP WMI fan RPM poll cadence (`0x20008 / 0x2d`).
+const FAN_RPM_POLL: Duration = Duration::from_secs(4);
 /// Vendor Hub process scan cadence (allocation-free UTF-16 check).
 const HUB_POLL: Duration = Duration::from_secs(10);
 /// Cross-session single-authority cooling owner mutex (Session 0 vs Session 1).
@@ -438,6 +440,8 @@ pub struct FanServiceStatus {
     pub protection: u8,
     pub cpu_level: u8,
     pub gpu_level: u8,
+    pub cpu_fan_rpm: Option<u32>,
+    pub gpu_fan_rpm: Option<u32>,
     /// Programs currently pinned to the saved CCD selection.
     pub ccd_pinned: usize,
     pub updated_unix_s: u64,
@@ -705,6 +709,7 @@ fn run_loop(
     let mut gpu: Option<GpuTemperature> = None;
     let mut last_gpu: Option<(i32, Instant)> = None;
     let mut last_ir: Option<(u8, Instant)> = None;
+    let mut last_rpm: Option<(Option<u32>, Option<u32>, Instant)> = None;
     let mut last_hub: Option<(bool, Instant)> = None;
     let mut smoother = Smoother::default();
     let mut last_heartbeat: Option<Instant> = None;
@@ -747,7 +752,25 @@ fn run_loop(
             } else {
                 0
             };
+            let (idle_cpu_rpm, idle_gpu_rpm) = if last_rpm
+                .is_none_or(|(_, _, at)| at.elapsed() >= FAN_RPM_POLL)
+                && !is_suspended()
+            {
+                let speeds = bios
+                    .get(Read::FanSpeeds)
+                    .ok()
+                    .and_then(|(c, b)| glph_core::cooling::decode_speeds(c, &b).ok());
+                let pair = (
+                    speeds.as_ref().and_then(|s| s.cpu_rpm),
+                    speeds.as_ref().and_then(|s| s.gpu_rpm),
+                );
+                last_rpm = Some((pair.0, pair.1, Instant::now()));
+                pair
+            } else {
+                last_rpm.map_or((None, None), |(c, g, _)| (c, g))
+            };
             let heartbeat_for_idle = last_heartbeat_unix_ms;
+            let idle_ir_c = last_ir.map(|(c, _)| c);
             let idle = |state: &'static str, detail: String| {
                 let updated_unix_ms = unix_ms();
                 FanServiceStatus {
@@ -759,10 +782,12 @@ fn run_loop(
                     detail,
                     cpu_c: None,
                     gpu_c: None,
-                    ir_c: None,
+                    ir_c: idle_ir_c,
                     protection: 0,
                     cpu_level: 0,
                     gpu_level: 0,
+                    cpu_fan_rpm: idle_cpu_rpm,
+                    gpu_fan_rpm: idle_gpu_rpm,
                     ccd_pinned,
                     updated_unix_s: updated_unix_ms / 1000,
                     updated_unix_ms,
@@ -1094,6 +1119,8 @@ fn run_loop(
                 protection,
                 cpu_level,
                 gpu_level,
+                cpu_fan_rpm: idle_cpu_rpm,
+                gpu_fan_rpm: idle_gpu_rpm,
                 ccd_pinned,
                 updated_unix_s: updated_unix_ms / 1000,
                 updated_unix_ms,
@@ -1135,6 +1162,8 @@ fn run_loop(
             protection: 0,
             cpu_level: fan::MAX_LEVEL,
             gpu_level: fan::MAX_LEVEL,
+            cpu_fan_rpm: None,
+            gpu_fan_rpm: None,
             ccd_pinned: 0,
             updated_unix_s: updated_unix_ms / 1000,
             updated_unix_ms,
@@ -1153,6 +1182,8 @@ fn run_loop(
             protection: 0,
             cpu_level: 0,
             gpu_level: 0,
+            cpu_fan_rpm: None,
+            gpu_fan_rpm: None,
             ccd_pinned: 0,
             updated_unix_s: updated_unix_ms / 1000,
             updated_unix_ms,
@@ -1173,6 +1204,8 @@ fn run_loop(
             protection: 0,
             cpu_level: 0,
             gpu_level: 0,
+            cpu_fan_rpm: None,
+            gpu_fan_rpm: None,
             ccd_pinned: 0,
             updated_unix_s: updated_unix_ms / 1000,
             updated_unix_ms,
@@ -1305,6 +1338,8 @@ mod tests {
             protection: 0,
             cpu_level: 25,
             gpu_level: 25,
+            cpu_fan_rpm: Some(2500),
+            gpu_fan_rpm: Some(2500),
             ccd_pinned: 1,
             updated_unix_s: 1234567890,
             updated_unix_ms: 1234567890123,

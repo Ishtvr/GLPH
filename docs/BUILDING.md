@@ -29,7 +29,7 @@ cargo clippy --workspace --all-targets --locked -- -D warnings
 cargo build --release --locked
 ```
 
-The executable is `target/release/omen-hub-pp.exe`. Unit tests and the standalone guardian process fixtures use models, temporary files and owned test processes; they do not perform real service or hardware writes.
+The executable is `target/release/glph.exe`. Unit tests and the standalone guardian process fixtures use models, temporary files and owned test processes; they do not perform real service or hardware writes.
 
 Additional isolated checks:
 
@@ -48,20 +48,20 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts\build-release.ps
 
 The script creates a fresh versioned staging directory under `target/package-staging/`, copies the current package to `dist/`, and writes:
 
-- `target/OmenHubPlusPlus-<version>-x64.zip`;
-- `target/OmenHubPlusPlus-<version>-SHA256SUMS.txt`;
+- `target/GLPH-<version>-x64.zip`;
+- `target/GLPH-<version>-SHA256SUMS.txt`;
 - packaged `build-info.json` with source commit, dirty state, executable hash and CPU-module flags.
 
-When Inno Setup 6.3 or newer is installed (`winget install JRSoftware.InnoSetup`), the script also compiles [installer/OmenHubPlusPlus.iss](../installer/OmenHubPlusPlus.iss) into `target/OmenHubPlusPlus-<version>-Setup.exe`, copies it to `dist/` and adds its SHA-256 to the checksum file. The setup stages the same executable and install scripts, runs them elevated and logs to `C:\Program Files\OmenHubPlusPlus\setup\setup-log.txt`. Its optional PawnIO task downloads the pinned official PawnIO 2.2.0 setup with SHA-256 verification; PawnIO is never bundled. `.cargo/config.toml` links the C runtime statically, so no Visual C++ Redistributable is required.
+When Inno Setup 6.3 or newer is installed (`winget install JRSoftware.InnoSetup`), the script also compiles [installer/GLPH.iss](../installer/GLPH.iss) into `target/GLPH-<version>-Setup.exe`, copies it to `dist/` and adds its SHA-256 to the checksum file. The setup stages the same executable and install scripts, runs them elevated and logs to `C:\Program Files\GLPH\setup\setup-log.txt`. Its optional PawnIO task downloads the pinned official PawnIO 2.2.0 setup with SHA-256 verification; PawnIO is never bundled. `.cargo/config.toml` links the C runtime statically, so no Visual C++ Redistributable is required.
 
 The archive includes the EXE, installers, recovery/support notes and third-party licenses. Embedded CPU modules require their corresponding source archive and LGPL notice. Existing unrelated files in `dist/` are not included in the fresh archive. The checksum file records the ZIP's SHA-256; it detects mismatches and is not a publisher signature.
 
-The package contains selected guides, not the entire documentation tree. Additional linked topics and historical records are available in the [repository documentation](https://github.com/Ishtvr/Omen-Hub-debloat/tree/main/docs).
+The package contains selected guides, not the entire documentation tree. Additional linked topics and historical records are available in the [repository documentation](https://github.com/Ishtvr/GLPH/tree/main/docs).
 
 Release notes come from `docs/releases/<version>.md`. A development package may lack them; a public candidate must supply them before strict package checking:
 
 ```powershell
-powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts\check-release-package.ps1 -Package 'target\OmenHubPlusPlus-<version>-x64.zip' -Version '<version>' -ExpectedCommit '<full-commit-sha>' -RequireCleanSource
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts\check-release-package.ps1 -Package 'target\GLPH-<version>-x64.zip' -Version '<version>' -ExpectedCommit '<full-commit-sha>' -RequireCleanSource
 ```
 
 This reads the ZIP without launching or installing it. Verify the exact source revision and documentation scope before publishing. A Cargo release build is not itself a public release, installed update or new hardware qualification.
@@ -87,7 +87,7 @@ For the embedded developer MCP, build separately from the normal release:
 
 ```powershell
 $env:SLINT_EMIT_DEBUG_INFO = '1'
-cargo build -p omen-hub-plus-plus --features slint/mcp --locked
+cargo build -p glph --features slint/mcp --locked
 Remove-Item Env:SLINT_EMIT_DEBUG_INFO
 python scripts/test-slint-ui.py --language de --backend winit-software --scale 1.25
 python scripts/test-slint-ui.py --language en --backend winit-femtovg --scale 2.0

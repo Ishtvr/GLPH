@@ -40,8 +40,7 @@ mod win {
 
     const WIDTH: u32 = 1280;
     const HEIGHT: u32 = 800;
-    const DEFAULT_OUT_DIR: &str =
-        r"C:\Users\Flo\.gemini\antigravity\brain\a4251786-bfa4-4bb9-949d-8a5d1e16d9a9";
+    const DEFAULT_OUT_DIR: &str = "docs/screenshots";
 
     struct HeadlessPlatform {
         window: Rc<MinimalSoftwareWindow>,
@@ -260,6 +259,15 @@ mod win {
         (line, area)
     }
 
+    fn metric_row(label: &str, value: &str, sub_value: &str, state: i32) -> SensorMetricRow {
+        SensorMetricRow {
+            label: label.into(),
+            value: value.into(),
+            sub_value: sub_value.into(),
+            state,
+        }
+    }
+
     fn populate_telemetry_fixture(app: &AppWindow) {
         let mut history = TemperatureHistory::new();
         let total_points = 61usize;
@@ -306,7 +314,19 @@ mod win {
         ts.set_hardware_summary(
             "HP OMEN 16  ·  AMD Ryzen 9 8940HX  ·  NVIDIA GeForce RTX 5070 Laptop GPU".into(),
         );
+        ts.set_cpu_model_short("AMD Ryzen 9 8940HX".into());
+        ts.set_gpu_model_short("NVIDIA GeForce RTX 5070 Laptop GPU".into());
+        ts.set_status_pill_kind(0);
+        ts.set_status_pill_text("Aktiv".into());
+        ts.set_telemetry_paused(false);
+        ts.set_bridge_warning_text("".into());
         ts.set_window_index(1);
+        ts.set_poll_rate_labels(strings(
+            TELEMETRY_POLL_OPTIONS_MS
+                .into_iter()
+                .map(|ms| telemetry_poll_label(ms).to_owned()),
+        ));
+        ts.set_poll_rate_index(2);
         ts.set_cpu_path(cpu_path.into());
         ts.set_cpu_area_path(cpu_area.into());
         ts.set_gpu_path(gpu_path.into());
@@ -343,16 +363,128 @@ mod win {
         ts.set_cpu_temp_value("72".into());
         ts.set_cpu_temp_valid(true);
         ts.set_cpu_peak_text("Spitze 82 °C".into());
-        ts.set_gpu_temp_value("64".into());
-        ts.set_gpu_temp_valid(true);
-        ts.set_gpu_peak_text("Spitze 70 °C".into());
-
+        ts.set_cpu_temp_kind_badge("Tctl".into());
         ts.set_cpu_power("48 W".into());
         ts.set_cpu_clock("3,84 GHz".into());
         ts.set_cpu_util("34 %".into());
+        ts.set_cpu_voltage_short("1,185 V".into());
+
+        ts.set_gpu_state(0);
+        ts.set_gpu_state_badge("P0".into());
+        ts.set_gpu_temp_value("64".into());
+        ts.set_gpu_temp_valid(true);
+        ts.set_gpu_peak_text("Spitze 70 °C".into());
         ts.set_gpu_power("87 W".into());
         ts.set_gpu_clock("2 115 MHz".into());
         ts.set_gpu_util("78 %".into());
+        ts.set_gpu_vram_summary("4,2 / 8,0 GB".into());
+
+        ts.set_cpu_thermal_rows(
+            Rc::new(VecModel::from(vec![
+                metric_row("Paket / Tctl", "72,0 °C", "", 0),
+                metric_row("CCD1", "69,5 °C", "", 0),
+                metric_row("CCD2", "67,0 °C", "", 0),
+                metric_row("Thermisches Limit", "95 °C", "", 0),
+            ]))
+            .into(),
+        );
+        ts.set_cpu_power_rows(
+            Rc::new(VecModel::from(vec![
+                metric_row("Paketleistung (PPT)", "48,0 W", "Limit 80 W", 0),
+                metric_row("Core / SoC Leistung", "38,2 / 9,8 W", "", 0),
+                metric_row("TDC / EDC", "42 / 68 A", "Limit 75/120 A", 0),
+            ]))
+            .into(),
+        );
+        ts.set_cpu_clock_rows(
+            Rc::new(VecModel::from(vec![
+                metric_row("Effektiver Takt", "3,84 GHz", "Ø 2,91 GHz", 0),
+                metric_row("Kernspannung (Vcore)", "1,185 V", "", 0),
+                metric_row("SoC-Spannung", "1,050 V", "", 0),
+                metric_row("CPU-Auslastung", "34 %", "", 0),
+            ]))
+            .into(),
+        );
+
+        ts.set_gpu_thermal_rows(
+            Rc::new(VecModel::from(vec![
+                metric_row("GPU-Kern", "64,2 °C", "", 0),
+                metric_row("Hotspot", "74,8 °C", "Δ +10,6 °C", 0),
+                metric_row("Speicher-Junction (GDDR7)", "68,0 °C", "", 0),
+            ]))
+            .into(),
+        );
+        ts.set_gpu_power_rows(
+            Rc::new(VecModel::from(vec![
+                metric_row("Leistungsaufnahme", "87,0 W", "", 0),
+                metric_row("TGP-Limit", "115 W", "Max 140 W", 0),
+                metric_row("GPU-Kerntakt", "2 115 MHz", "", 0),
+                metric_row("Speichertakt", "12 001 MHz", "", 0),
+                metric_row("GPU-Spannung", "875 mV", "", 0),
+            ]))
+            .into(),
+        );
+        ts.set_gpu_memory_rows(
+            Rc::new(VecModel::from(vec![
+                metric_row("GPU / Speicher-Last", "78 % · 41 %", "", 0),
+                metric_row("VRAM-Belegung", "4,2 / 8,0 GB", "", 0),
+                metric_row("P-State / Drosselung", "P0 · Keine", "", 0),
+                metric_row("PCIe-Link", "Gen4 ×8", "", 0),
+            ]))
+            .into(),
+        );
+
+        ts.set_fan_cpu_rpm("2 450 U/min".into());
+        ts.set_fan_gpu_rpm("2 600 U/min".into());
+        ts.set_chassis_ir_temp("39 °C".into());
+        ts.set_chassis_ir_limit("Limit 55 °C".into());
+        ts.set_cooling_mode_label("Eigene Kurve".into());
+    }
+
+    fn apply_gpu_sleeping_fixture(app: &AppWindow) {
+        let ts = app.global::<TelemetryState>();
+        ts.set_status_pill_kind(1);
+        ts.set_status_pill_text("GPU ruht (D3cold)".into());
+        ts.set_gpu_state(1);
+        ts.set_gpu_state_badge("D3cold".into());
+        ts.set_gpu_temp_value("—".into());
+        ts.set_gpu_temp_valid(false);
+        ts.set_gpu_peak_text("Spitze —".into());
+        ts.set_gpu_power("—".into());
+        ts.set_gpu_clock("—".into());
+        ts.set_gpu_util("—".into());
+        ts.set_gpu_vram_summary("—".into());
+        ts.set_gpu_path("".into());
+        ts.set_gpu_area_path("".into());
+        ts.set_gpu_has_point(false);
+
+        ts.set_gpu_thermal_rows(
+            Rc::new(VecModel::from(vec![
+                metric_row("GPU-Kern", "—", "", 1),
+                metric_row("Hotspot", "—", "", 1),
+                metric_row("Speicher-Junction (GDDR7)", "—", "", 1),
+            ]))
+            .into(),
+        );
+        ts.set_gpu_power_rows(
+            Rc::new(VecModel::from(vec![
+                metric_row("Leistungsaufnahme", "—", "", 1),
+                metric_row("TGP-Limit", "—", "", 1),
+                metric_row("GPU-Kerntakt", "—", "", 1),
+                metric_row("Speichertakt", "—", "", 1),
+                metric_row("GPU-Spannung", "—", "", 1),
+            ]))
+            .into(),
+        );
+        ts.set_gpu_memory_rows(
+            Rc::new(VecModel::from(vec![
+                metric_row("GPU / Speicher-Last", "—", "", 1),
+                metric_row("VRAM-Belegung", "—", "", 1),
+                metric_row("P-State / Drosselung", "Ruht (D3cold)", "", 1),
+                metric_row("PCIe-Link", "—", "", 1),
+            ]))
+            .into(),
+        );
     }
 
     fn key(label: &str, x: f32, y: f32, w: f32, h: f32, zone: usize) -> KeyCap {
@@ -623,7 +755,7 @@ mod win {
             }]))
             .into(),
         );
-        wb.set_plugins_dir(r"C:\Users\Flo\.glph\plugins".into());
+        wb.set_plugins_dir(r"%USERPROFILE%\.glph\plugins".into());
         wb.set_plugins_summary("1 installiert · 1 aktiv".into());
         wb.set_plugins(
             Rc::new(VecModel::from(vec![PluginRowData {
@@ -714,6 +846,28 @@ mod win {
             bytes.push(p.b);
         }
         png_writer.write_image_data(&bytes)?;
+        Ok(())
+    }
+
+    fn capture_sized(
+        window: &Rc<MinimalSoftwareWindow>,
+        width: u32,
+        height: u32,
+        out_dir: &Path,
+        filename: &str,
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        window.set_size(PhysicalSize::new(width, height));
+        let mut buffer = vec![Rgb8Pixel::default(); (width * height) as usize];
+        for _ in 0..2 {
+            slint::platform::update_timers_and_animations();
+            window.request_redraw();
+            window.draw_if_needed(|renderer| {
+                renderer.render(&mut buffer, width as usize);
+            });
+        }
+        let path = out_dir.join(filename);
+        save_png(&path, width, height, &buffer)?;
+        println!("Saved {}", path.display());
         Ok(())
     }
 
@@ -902,6 +1056,66 @@ mod win {
             &format!("{prefix}_appearance_gradient.png"),
         )?;
         wb.set_settings_dirty(false);
+
+        // 8. Dedicated Telemetrie Tab QA Matrix (page == 5)
+        wb.set_page(5);
+        wb.set_curve_open(false);
+
+        // 8a. Telemetrie — Default Antigravity Dark (#242424/#000000)
+        populate_telemetry_fixture(&app);
+        apply_appearance(&app, &dict, &Appearance::default());
+        capture(
+            &window,
+            &mut buffer,
+            &out_dir,
+            &format!("{prefix}_telemetry_default.png"),
+        )?;
+
+        // 8b. Telemetrie — Light Palette
+        apply_appearance(
+            &app,
+            &dict,
+            &Appearance {
+                palette: PalettePreset::Light,
+                custom: Colors::default(),
+            },
+        );
+        capture(
+            &window,
+            &mut buffer,
+            &out_dir,
+            &format!("{prefix}_telemetry_light.png"),
+        )?;
+
+        // 8c. Telemetrie — Gradient Look
+        apply_appearance(&app, &dict, &looks[0].1);
+        capture(
+            &window,
+            &mut buffer,
+            &out_dir,
+            &format!("{prefix}_telemetry_gradient.png"),
+        )?;
+
+        // 8d. Telemetrie — Sleeping dGPU (D3cold) in Default Dark
+        apply_appearance(&app, &dict, &Appearance::default());
+        apply_gpu_sleeping_fixture(&app);
+        capture(
+            &window,
+            &mut buffer,
+            &out_dir,
+            &format!("{prefix}_telemetry_gpu_sleeping.png"),
+        )?;
+
+        // 8e. Telemetrie — Full-Height 1280×1260 capture showing all below-the-fold sensor rows + Cooling & Chassis strip
+        populate_telemetry_fixture(&app);
+        apply_appearance(&app, &dict, &Appearance::default());
+        capture_sized(
+            &window,
+            WIDTH,
+            1260,
+            &out_dir,
+            &format!("{prefix}_telemetry_full.png"),
+        )?;
 
         Ok(())
     }

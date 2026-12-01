@@ -1,10 +1,10 @@
-﻿# Fixed GPU-clock qualification, with independent full-control comparisons.
+# Fixed GPU-clock qualification, with independent full-control comparisons.
 #requires -Version 5.1
 #requires -RunAsAdministrator
 param([Parameter(Mandatory=$true)][ValidatePattern('^[a-fA-F0-9]{64}$')][string]$ExpectedBinarySha256)
 $ErrorActionPreference='Stop'
 $taskRepo=Split-Path -Parent $PSScriptRoot
-$taskExe=Join-Path $taskRepo 'target\release\omen-hub-pp.exe'
+$taskExe=Join-Path $taskRepo 'target\release\glph.exe'
 $taskOutput=Join-Path $taskRepo '.local\research\nvidia-61742'
 New-Item -ItemType Directory -Force -Path $taskOutput|Out-Null
 $taskRecord=[ordered]@{started_at=(Get-Date).ToString('o');binary_sha256=$ExpectedBinarySha256;success=$false;steps=@();error=$null;power_or_voltage_fields_written=$false}

@@ -16,7 +16,7 @@ The retained engine/control guidance follows below; older screenshots/native lay
 
 ## Retained control guidance
 
-Omen Hub++ is an experimental Windows x64 application. Start with the [hardware matrix](HARDWARE_MATRIX.md): current hardware-control evidence is specific to HP 8E35/F.13, Ryzen 9 8940HX and RTX 5070 Laptop. A different BIOS, GPU implementation or driver can make a control unavailable.
+GLPH is an experimental Windows x64 application. Start with the [hardware matrix](HARDWARE_MATRIX.md): current hardware-control evidence is specific to HP 8E35/F.13, Ryzen 9 8940HX and RTX 5070 Laptop. A different BIOS, GPU implementation or driver can make a control unavailable.
 
 The current local source candidate is `0.9.0-beta.3`. The first public beta was withdrawn; a local candidate is not a published release. Follow [Building](BUILDING.md) and [Validation](VALIDATION.md) to identify the actual tested executable.
 
@@ -25,9 +25,9 @@ The current local source candidate is `0.9.0-beta.3`. The first public beta was 
 From a source checkout after building:
 
 ```powershell
-.\target\release\omen-hub-pp.exe
-.\target\release\omen-hub-pp.exe --tray
-.\target\release\omen-hub-pp.exe --show
+.\target\release\glph.exe
+.\target\release\glph.exe --tray
+.\target\release\glph.exe --show
 ```
 
 The second command starts hidden. `--show` explicitly opens the dashboard even when **Start in the tray** is saved; desktop shortcuts should use it. Open the app from its tray icon; the tray menu also provides a full exit. Windows may put the icon in its overflow area. The app retries registration after Explorer restarts and keeps the window accessible if tray registration fails.
@@ -91,6 +91,6 @@ Every setting has a round **i** that explains it. Besides language, start and cl
 
 ## Installation and removal
 
-A package produced by `scripts/build-release.ps1` contains `Install.cmd`. It requests UAC, installs the app under `%ProgramFiles%\OmenHubPlusPlus` and creates user shortcuts. It does not choose a profile or install a kernel driver. A prepared CPU module does not remove the separate PawnIO runtime prerequisite.
+A package produced by `scripts/build-release.ps1` contains `Install.cmd`. It requests UAC, installs the app under `%ProgramFiles%\GLPH` and creates user shortcuts. It does not choose a profile or install a kernel driver. A prepared CPU module does not remove the separate PawnIO runtime prerequisite.
 
-Profiles and journals stay under the Windows token's user-profile directory, normally `%USERPROFILE%\.omen-hub-pp`. Keep them until recovery is complete. Follow [Recovery](RECOVERY.md) before updating or uninstalling when settings or controller journals remain active.
+Profiles and journals stay under the Windows token's user-profile directory, normally `%USERPROFILE%\.glph`. Keep them until recovery is complete. Follow [Recovery](RECOVERY.md) before updating or uninstalling when settings or controller journals remain active.

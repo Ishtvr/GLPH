@@ -63,11 +63,49 @@ pub struct PowerStatus {
 pub struct GpuSample {
     pub name: String,
     pub temperature_c: Option<i32>,
+    /// High-precision GPU core temperature (°C, 1/256 °C resolution via NVAPI 0x65FE3AAD).
+    #[serde(default)]
+    pub temperature_exact_c: Option<f32>,
+    /// GPU memory junction temperature (°C, e.g. GDDR7 via NVAPI 0x65FE3AAD bit 2).
+    #[serde(default)]
+    pub memory_temp_c: Option<f32>,
+    /// GPU hotspot temperature (°C): native NVAPI `0x65FE3AAD` on Turing/Ampere/Ada,
+    /// or read-only signed PawnIO `Nvidia.bin` BJT registers (`BAR0 + 0xAD0A90..0xAD0AA4`)
+    /// on Blackwell (RTX 50-series).
+    #[serde(default)]
+    pub hotspot_temp_c: Option<f32>,
     pub clock_mhz: Option<u32>,
+    /// Effective GPU memory clock in MHz.
+    #[serde(default)]
+    pub memory_clock_mhz: Option<u32>,
+    /// Live GPU core voltage in millivolts (via NVAPI 0x465F9BCF).
+    #[serde(default)]
+    pub voltage_mv: Option<f32>,
     pub power_w: Option<f64>,
     /// GPU core utilization percentage (`0..=100`) from NVML.
     #[serde(default)]
     pub utilization_percent: Option<u8>,
+    /// GPU memory controller utilization percentage (`0..=100`) from NVML.
+    #[serde(default)]
+    pub memory_utilization_percent: Option<u8>,
+    /// Dedicated VRAM currently used in MiB.
+    #[serde(default)]
+    pub vram_used_mb: Option<u32>,
+    /// Total dedicated VRAM in MiB.
+    #[serde(default)]
+    pub vram_total_mb: Option<u32>,
+    /// Active NVIDIA performance state (`0` = P0 .. `15` = P15).
+    #[serde(default)]
+    pub pstate: Option<u8>,
+    /// NVML clocks event/throttle bitmask (`nvmlDeviceGetCurrentClocksEventReasons`).
+    #[serde(default)]
+    pub throttle_reasons: Option<u64>,
+    /// Current PCIe link generation (e.g. `4` = Gen4).
+    #[serde(default)]
+    pub pcie_gen: Option<u8>,
+    /// Current PCIe link width (e.g. `8` = x8).
+    #[serde(default)]
+    pub pcie_width: Option<u8>,
     #[serde(default)]
     pub enforced_limit_w: Option<f64>,
     pub default_limit_w: Option<f64>,
@@ -105,6 +143,49 @@ pub struct CpuHardwareSample {
     /// Read-only per-logical-processor interval means; never Windows MHz.
     #[serde(default)]
     pub effective_clocks: Option<cpu::CpuEffectiveClocks>,
+    /// CCD1 silicon temperature (°C, Zen 4 SMN 0x59B08).
+    #[serde(default)]
+    pub ccd1_temp_c: Option<f64>,
+    /// CCD2 silicon temperature (°C, Zen 4 SMN 0x59B0C).
+    #[serde(default)]
+    pub ccd2_temp_c: Option<f64>,
+    /// Core rail power (W, PM-table 0x540208).
+    #[serde(default)]
+    pub core_power_w: Option<f64>,
+    /// SoC rail power (W, PM-table 0x540208).
+    #[serde(default)]
+    pub soc_power_w: Option<f64>,
+    /// Peak / SVI3 core voltage (V, PM-table 0x540208).
+    #[serde(default)]
+    pub vcore_v: Option<f64>,
+    /// SoC voltage (V, PM-table 0x540208).
+    #[serde(default)]
+    pub soc_v: Option<f64>,
+    /// Live PPT draw (W, PM-table 0x540208).
+    #[serde(default)]
+    pub ppt_w: Option<f64>,
+    /// Active PPT limit (W, PM-table 0x540208).
+    #[serde(default)]
+    pub ppt_limit_w: Option<f64>,
+    /// Live TDC current (A, PM-table 0x540208).
+    #[serde(default)]
+    pub tdc_a: Option<f64>,
+    /// Active TDC limit (A, PM-table 0x540208).
+    #[serde(default)]
+    pub tdc_limit_a: Option<f64>,
+    /// Live EDC current (A, PM-table 0x540208).
+    #[serde(default)]
+    pub edc_a: Option<f64>,
+    /// Active EDC limit (A, PM-table 0x540208).
+    #[serde(default)]
+    pub edc_limit_a: Option<f64>,
+    /// Active Tctl thermal limit (°C, PM-table 0x540208).
+    #[serde(default)]
+    pub thermal_limit_c: Option<f64>,
+    /// Optional Blackwell GPU hotspot temperature (°C) read by the elevated sensor
+    /// helper via the signed PawnIO `Nvidia.bin` module when the main UI runs unprivileged.
+    #[serde(default)]
+    pub gpu_hotspot_temp_c: Option<f32>,
     pub warnings: Vec<String>,
 }
 
@@ -120,18 +201,67 @@ pub enum CpuTemperatureKind {
     AmdTctl,
 }
 
+impl Default for CpuHardwareSample {
+    fn default() -> Self {
+        Self {
+            schema: 1,
+            source: CpuHardwareSource::PawnioAmdRapl,
+            temperature_kind: CpuTemperatureKind::AmdTctl,
+            package_power_w: None,
+            temperature_c: None,
+            power_interval_ms: None,
+            effective_clocks: None,
+            ccd1_temp_c: None,
+            ccd2_temp_c: None,
+            core_power_w: None,
+            soc_power_w: None,
+            vcore_v: None,
+            soc_v: None,
+            ppt_w: None,
+            ppt_limit_w: None,
+            tdc_a: None,
+            tdc_limit_a: None,
+            edc_a: None,
+            edc_limit_a: None,
+            thermal_limit_c: None,
+            gpu_hotspot_temp_c: None,
+            warnings: vec![],
+        }
+    }
+}
+
 impl CpuHardwareSample {
     pub fn validate(&self) -> Result<(), String> {
+        let valid_temp =
+            |v: Option<f64>| v.is_none_or(|x| x.is_finite() && (0.0..=125.0).contains(&x));
+        let valid_power =
+            |v: Option<f64>| v.is_none_or(|x| x.is_finite() && (0.0..=300.0).contains(&x));
+        let valid_voltage =
+            |v: Option<f64>| v.is_none_or(|x| x.is_finite() && (0.0..=2.5).contains(&x));
+        let valid_current =
+            |v: Option<f64>| v.is_none_or(|x| x.is_finite() && (0.0..=300.0).contains(&x));
+        let valid_gpu_temp =
+            |v: Option<f32>| v.is_none_or(|x| x.is_finite() && (1.0..=150.0).contains(&x));
         if self.schema != 1
-            || self
-                .package_power_w
-                .is_some_and(|v| !v.is_finite() || !(0.0..=300.0).contains(&v))
-            || self
-                .temperature_c
-                .is_some_and(|v| !v.is_finite() || !(0.0..=125.0).contains(&v))
+            || !valid_power(self.package_power_w)
+            || !valid_temp(self.temperature_c)
+            || !valid_temp(self.ccd1_temp_c)
+            || !valid_temp(self.ccd2_temp_c)
+            || !valid_temp(self.thermal_limit_c)
+            || !valid_gpu_temp(self.gpu_hotspot_temp_c)
+            || !valid_power(self.core_power_w)
+            || !valid_power(self.soc_power_w)
+            || !valid_power(self.ppt_w)
+            || !valid_power(self.ppt_limit_w)
+            || !valid_voltage(self.vcore_v)
+            || !valid_voltage(self.soc_v)
+            || !valid_current(self.tdc_a)
+            || !valid_current(self.tdc_limit_a)
+            || !valid_current(self.edc_a)
+            || !valid_current(self.edc_limit_a)
             || self
                 .power_interval_ms
-                .is_some_and(|v| !(200..=10_000).contains(&v))
+                .is_some_and(|v| !(150..=10_000).contains(&v))
             || self.package_power_w.is_some() != self.power_interval_ms.is_some()
             || self.warnings.len() > 8
             || self.warnings.iter().any(|w| w.len() > 512)
@@ -164,6 +294,24 @@ pub struct Snapshot {
     /// Active chassis IR surface max-temperature guard (°C), if applicable.
     #[serde(default)]
     pub chassis_max_temp_c: Option<u8>,
+    /// Live measured CPU fan speed in RPM (HP WMI 0x20008 / 0x2d).
+    #[serde(default)]
+    pub cpu_fan_rpm: Option<u32>,
+    /// Live measured GPU fan speed in RPM (HP WMI 0x20008 / 0x2d).
+    #[serde(default)]
+    pub gpu_fan_rpm: Option<u32>,
+    /// Active cooling state reported by `GLPHService` (e.g. `"curve"`, `"bios"`, `"max"`).
+    #[serde(default)]
+    pub cooling_state: Option<String>,
+    /// True when the NVIDIA dGPU is confirmed asleep (D3cold) or paused on battery.
+    #[serde(default)]
+    pub gpu_asleep: bool,
+    /// True when telemetry polling is intentionally paused (window hidden/minimized/suspended).
+    #[serde(default)]
+    pub telemetry_paused: bool,
+    /// Set on the first sample after a tray/suspend pause so history curves split cleanly.
+    #[serde(default)]
+    pub history_gap: bool,
     pub warnings: Vec<String>,
 }
 

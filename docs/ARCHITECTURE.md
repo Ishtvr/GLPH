@@ -18,7 +18,7 @@ Reviewed against `0.9.0-dev.2`. [Hardware support](HARDWARE_MATRIX.md) and [Vali
 | --- | --- |
 | `omen-core` | Platform-independent typed settings, editing, preflight, transactions, recovery and ownership policies |
 | `omen-platform` | Windows hardware/API adapters, persistent stores, fixed helper/service/task inspection |
-| `omen-hub-plus-plus` | Native UI/tray, CLI, bounded read processes, UAC entry points, localization |
+| `glph` | Native UI/tray, CLI, bounded read processes, UAC entry points, localization |
 
 Core policies contain no Windows handles, private driver structures or network calls. Platform contracts do not accept user-supplied opcodes, kernel addresses or arbitrary modules.
 

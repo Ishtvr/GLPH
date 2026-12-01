@@ -4,7 +4,7 @@
 param(
  [ValidateSet('Prepare','AfterStandby','AfterReboot')][string]$Phase='Prepare',
  [string]$RunDirectory='',
- [string]$Executable='C:\Program Files\OmenHubPlusPlus\Omen Hub++.exe',
+ [string]$Executable='C:\Program Files\GLPH\glph.exe',
  [switch]$FunctionsOnly
 )
 $ErrorActionPreference='Stop'
@@ -47,7 +47,7 @@ if(-not([Security.Principal.WindowsPrincipal]::new([Security.Principal.WindowsId
 }
 $taskRepo=Split-Path -Parent $PSScriptRoot
 $taskExe=(Resolve-Path -LiteralPath $Executable).Path
-if((Get-Item -LiteralPath $taskExe).VersionInfo.ProductName-cne'Omen Hub++'){throw 'Unexpected executable product.'}
+if((Get-Item -LiteralPath $taskExe).VersionInfo.ProductName-cne'GLPH'){throw 'Unexpected executable product.'}
 if($Phase-eq'Prepare'){
  if(-not$RunDirectory){$RunDirectory=Join-Path $taskRepo ('.local\research\power-check-'+(Get-Date -Format 'yyyyMMdd-HHmmss')+'-'+[Guid]::NewGuid().ToString('N').Substring(0,8))}
  if(Test-Path -LiteralPath $RunDirectory){throw 'Prepare requires a new directory; previous checkpoints are preserved.'}
@@ -88,7 +88,7 @@ public static class OmenLifecycleWindow {
  [DllImport("user32.dll",EntryPoint="SendMessageTimeoutW",CharSet=CharSet.Unicode)] static extern IntPtr Read(IntPtr w,uint m,UIntPtr p,StringBuilder b,uint f,uint ms,out UIntPtr r);
  [DllImport("user32.dll")] public static extern bool PostMessage(IntPtr w,uint m,UIntPtr p,IntPtr l);
  [DllImport("shell32.dll")] static extern int Shell_NotifyIconGetRect(ref IconId id,out Rect rect);
- public static IntPtr Find(uint id){IntPtr found=IntPtr.Zero;EnumWindows((w,p)=>{uint owner;GetWindowThreadProcessId(w,out owner);if(owner==id){var b=new StringBuilder(128);GetClassName(w,b,b.Capacity);if(b.ToString()=="OmenHubPlusPlusWindow"){found=w;return false;}}return true;},IntPtr.Zero);return found;}
+ public static IntPtr Find(uint id){IntPtr found=IntPtr.Zero;EnumWindows((w,p)=>{uint owner;GetWindowThreadProcessId(w,out owner);if(owner==id){var b=new StringBuilder(128);GetClassName(w,b,b.Capacity);if(b.ToString()=="GLPHWindow"){found=w;return false;}}return true;},IntPtr.Zero);return found;}
  public static ulong Number(IntPtr w,uint m){UIntPtr r;if(Query(w,m,UIntPtr.Zero,IntPtr.Zero,2,1000,out r)==IntPtr.Zero)throw new Exception("Own dashboard query failed");return r.ToUInt64();}
  public static bool Icon(IntPtr w){var id=new IconId{Size=(uint)Marshal.SizeOf(typeof(IconId)),Window=w,Number=1};Rect rect;return Shell_NotifyIconGetRect(ref id,out rect)==0&&rect.Right>rect.Left&&rect.Bottom>rect.Top;}
  public static string Text(IntPtr w){var all=new StringBuilder();EnumChildWindows(w,(c,p)=>{var b=new StringBuilder(16384);UIntPtr r;Read(c,13,(UIntPtr)b.Capacity,b,2,1000,out r);all.AppendLine(b.ToString());return true;},IntPtr.Zero);return all.ToString();}
@@ -103,12 +103,12 @@ $taskLive=Invoke-OmenLifecycleRead 'profile-live' ('profile-verify-current '+$ta
 $taskCpu=Invoke-OmenLifecycleRead 'cpu-read' 'cpu-hardware-read'
 $taskGpu=Invoke-OmenLifecycleRead 'gpu-read' 'gpu-capabilities'
 $taskBoot=[DateTimeOffset](Get-CimInstance Win32_OperatingSystem).LastBootUpTime
-$taskStore=Join-Path ([Environment]::GetFolderPath('UserProfile')) '.omen-hub-pp'
+$taskStore=Join-Path ([Environment]::GetFolderPath('UserProfile')) '.glph'
 $taskStartupResult=Get-Content -LiteralPath (Join-Path $taskStore 'last-startup-result.json') -Raw|ConvertFrom-Json
 $taskSid=[Security.Principal.WindowsIdentity]::GetCurrent().User.Value
 $taskTask=Get-ScheduledTaskInfo -TaskName ('OmenHubPP-Profile-'+$taskSid)
 $taskApp=$null;$taskWindow=[IntPtr]::Zero
-foreach($taskCandidate in @(Get-Process -Name 'Omen Hub++','omen-hub-pp' -ErrorAction SilentlyContinue)){
+foreach($taskCandidate in @(Get-Process -Name 'GLPH','glph' -ErrorAction SilentlyContinue)){
  $taskHandle=[OmenLifecycleWindow]::Find([uint32]$taskCandidate.Id)
  if($taskHandle-ne[IntPtr]::Zero){if($taskApp){throw 'Multiple dashboards; cannot attribute lifecycle evidence.'};$taskApp=$taskCandidate;$taskWindow=$taskHandle}
 }

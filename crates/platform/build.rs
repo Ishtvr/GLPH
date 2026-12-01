@@ -46,4 +46,29 @@ fn main() {
         .expect("Stage embedded SMU module");
         println!("cargo:rustc-cfg=smu_module");
     }
+    // The signed Nvidia module of the same release reads read-only Blackwell
+    // (GB202/GB203/GB205/GB206/GB207) BJT thermal channels (BAR0 + 0xAD0A90..0xAD0AA4).
+    println!("cargo:rustc-check-cfg=cfg(nvidia_sensor_module)");
+    let nvidia = PathBuf::from(env::var_os("CARGO_MANIFEST_DIR").unwrap())
+        .join("../../.tools/pawnio/modules-0.2.11/Nvidia.bin");
+    println!("cargo:rerun-if-changed={}", nvidia.display());
+    if nvidia.is_file() {
+        let bytes = fs::read(&nvidia).expect("Read staged signed NVIDIA module");
+        assert_eq!(bytes.len(), 20796, "Unexpected NVIDIA module size");
+        assert_eq!(
+            format!("{:x}", Sha256::digest(&bytes)),
+            "2a51262b7215bf3ea82c0f507bc4af50243141f82542dfe611a885c71ce2629a",
+            "Staged NVIDIA module differs from the audited signed release"
+        );
+        fs::write(
+            PathBuf::from(env::var_os("OUT_DIR").unwrap()).join("nvidia-module.bin"),
+            bytes,
+        )
+        .expect("Stage embedded NVIDIA module");
+        println!("cargo:rustc-cfg=nvidia_sensor_module");
+    } else {
+        println!(
+            "cargo:warning=NVIDIA Blackwell hotspot reader unavailable: run scripts/prepare-cpu-module.ps1 for the pinned signed module"
+        );
+    }
 }

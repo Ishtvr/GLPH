@@ -593,7 +593,7 @@ pub fn ensure_unlocked(
 }
 
 /// Restores the saved original `nvpcf` registry values and restarts
-/// `ACPI\NVDA0820\NPCF` if Omen Hub++ previously enabled the bypass.
+/// `ACPI\NVDA0820\NPCF` if GLPH previously enabled the bypass.
 /// Returns `Ok(true)` when a saved original was restored, `Ok(false)` when none existed.
 pub fn restore_if_saved(inventory: &Inventory, store: &ProfileStore) -> Result<bool, String> {
     let Some(original) = store.nvpcf_ppt_original() else {

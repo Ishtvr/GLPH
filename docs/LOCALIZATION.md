@@ -7,10 +7,10 @@ The app includes German (`de.json`, reference) and English (`en.json`) under `cr
 Language precedence is an explicit `--lang de|en` prefix, then the process's `OMEN_HUB_LANG=de|en`, then the stored app language preference, then Windows display language (German → German, otherwise English). The choice is immutable for that app process; it does not alter Windows language or profile data.
 
 ```powershell
-.\target\release\omen-hub-pp.exe --lang de
-.\target\release\omen-hub-pp.exe --lang en --tray
-.\target\release\omen-hub-pp.exe --lang en presets-ui
-.\target\release\omen-hub-pp.exe --lang de --help
+.\target\release\glph.exe --lang de
+.\target\release\glph.exe --lang en --tray
+.\target\release\glph.exe --lang en presets-ui
+.\target\release\glph.exe --lang de --help
 ```
 
 Separately launched control windows and fixed UAC actions explicitly carry the chosen language. The fixed scheduled-task actions and machine protocols stay unchanged. Native Windows dialogs, consent prompts and vendor/OS diagnostic text can follow the installed Windows resources; their original technical details are not machine-translated.

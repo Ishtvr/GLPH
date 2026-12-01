@@ -21,7 +21,7 @@ pub fn amd_effective_mhz(
 ) -> Option<f64> {
     if previous.logical_processor != current.logical_processor
         || current.logical_processor >= 64
-        || !(Duration::from_millis(200)..=Duration::from_secs(10)).contains(&elapsed)
+        || !(Duration::from_millis(150)..=Duration::from_secs(10)).contains(&elapsed)
         || [
             previous.actual_cycles,
             previous.reference_cycles,
@@ -78,7 +78,7 @@ impl CpuEffectiveClocks {
                 clock.logical_processor as usize != index
                     || !clock.effective_mhz.is_finite()
                     || !(0.0..=8000.0).contains(&clock.effective_mhz)
-                    || !(200..=10_000).contains(&clock.interval_ms)
+                    || !(150..=10_000).contains(&clock.interval_ms)
             })
         {
             return Err("CPU effective clock coverage, values or interval is invalid".into());
@@ -127,6 +127,16 @@ pub fn amd_tctl_c(raw: u32) -> Option<f64> {
     (0.0..=125.0).contains(&temperature).then_some(temperature)
 }
 
+/// Zen 4 per-CCD temperature from SMN `0x59B08 + 4 * ccd` (`k10temp` contract).
+/// Bit 11 indicates a valid sensor; bits 10:0 carry `0.125 °C` steps with a `-49 °C` offset.
+pub fn amd_ccd_temp_c(raw: u32) -> Option<f64> {
+    if raw == 0 || raw == u32::MAX || raw & (1 << 11) == 0 {
+        return None;
+    }
+    let temperature = f64::from(raw & 0x7FF) * 0.125 - 49.0;
+    (0.0..=125.0).contains(&temperature).then_some(temperature)
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct AmdPackageEnergy {
     pub counter: u32,
@@ -144,7 +154,7 @@ pub fn amd_package_watts(
     if current.units == 0
         || current.units == u64::MAX
         || current.units != previous.units
-        || elapsed < std::time::Duration::from_millis(200)
+        || elapsed < std::time::Duration::from_millis(150)
         || elapsed > std::time::Duration::from_secs(10)
     {
         return None;
@@ -254,6 +264,16 @@ mod tests {
     }
 
     #[test]
+    fn ccd_temp_decodes_zen4_smn_register_with_valid_bit() {
+        // (920 * 0.125) - 49.0 = 115.0 - 49.0 = 66.0 °C
+        assert_eq!(amd_ccd_temp_c((1 << 11) | 920), Some(66.0));
+        // Missing valid bit -> None
+        assert_eq!(amd_ccd_temp_c(920), None);
+        assert_eq!(amd_ccd_temp_c(0), None);
+        assert_eq!(amd_ccd_temp_c(u32::MAX), None);
+    }
+
+    #[test]
     fn energy_watts_use_measured_interval_and_handle_wrap() {
         let a = AmdPackageEnergy {
             counter: u32::MAX - 32767,
@@ -308,16 +328,12 @@ mod tests {
 
     #[test]
     fn hardware_provenance_rejects_missing_interval_and_nonfinite_values() {
-        use crate::{CpuHardwareSample, CpuHardwareSource, CpuTemperatureKind};
+        use crate::CpuHardwareSample;
         let mut sample = CpuHardwareSample {
-            schema: 1,
-            source: CpuHardwareSource::PawnioAmdRapl,
-            temperature_kind: CpuTemperatureKind::AmdTctl,
             package_power_w: Some(50.0),
             temperature_c: Some(80.0),
             power_interval_ms: Some(1100),
-            effective_clocks: None,
-            warnings: vec![],
+            ..Default::default()
         };
         assert!(sample.validate().is_ok());
         sample.power_interval_ms = None;

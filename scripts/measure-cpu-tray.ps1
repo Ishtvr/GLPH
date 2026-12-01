@@ -1,10 +1,10 @@
-﻿# Measure both our dashboard and its approved, paused read-only CPU helper.
+# Measure both our dashboard and its approved, paused read-only CPU helper.
 #requires -Version 5.1
 param([ValidateRange(5,55)][int]$DurationSeconds=30,[ValidateRange(0,5)][int]$ResumeCycles=2)
 $ErrorActionPreference='Stop'
 $env:OMEN_HUB_LANG='de'
 $taskRepo=Split-Path -Parent $PSScriptRoot
-$taskExe=Join-Path $taskRepo 'dist\Omen Hub++.exe'
+$taskExe=Join-Path $taskRepo 'dist\glph.exe'
 if(-not('OmenCpuTrayMeasure'-as[type])){Add-Type @'
 using System;
 using System.Text;
@@ -21,13 +21,13 @@ public static class OmenCpuTrayMeasure {
  [DllImport("user32.dll",EntryPoint="SendMessageTimeoutW")] static extern IntPtr Query(IntPtr hwnd,uint msg,UIntPtr p,IntPtr other,uint flags,uint timeout,out UIntPtr result);
  public static uint ReaderPid(IntPtr hwnd){UIntPtr result;if(Query(hwnd,0x803D,UIntPtr.Zero,IntPtr.Zero,2,1000,out result)==IntPtr.Zero)throw new Exception("Owned diagnostic did not respond");return (uint)result.ToUInt64();}
  public static string AllText(IntPtr hwnd){var all=new StringBuilder();EnumChildWindows(hwnd,(h,a)=>{var text=new StringBuilder(16384);UIntPtr result;Read(h,13,(UIntPtr)text.Capacity,text,2,1000,out result);all.AppendLine(text.ToString());return true;},IntPtr.Zero);return all.ToString();}
- public static IntPtr Find(uint process){IntPtr found=IntPtr.Zero;EnumWindows((h,a)=>{uint owner;GetWindowThreadProcessId(h,out owner);var name=new StringBuilder(128);GetClassName(h,name,name.Capacity);if(owner==process&&name.ToString()=="OmenHubPlusPlusWindow"){found=h;return false;}return true;},IntPtr.Zero);return found;}
+ public static IntPtr Find(uint process){IntPtr found=IntPtr.Zero;EnumWindows((h,a)=>{uint owner;GetWindowThreadProcessId(h,out owner);var name=new StringBuilder(128);GetClassName(h,name,name.Capacity);if(owner==process&&name.ToString()=="GLPHWindow"){found=h;return false;}return true;},IntPtr.Zero);return found;}
 }
 '@}
 $taskParent=$null;$taskReader=$null;$taskResidents=@()
 try{
- $taskResidents=@(Get-Process -Name 'Omen Hub++ Fan' -ErrorAction SilentlyContinue)
- $taskOtherApps=@(Get-Process -Name 'Omen Hub++','omen-hub-pp' -ErrorAction SilentlyContinue)
+ $taskResidents=@(Get-Process -Name 'GLPH Fan' -ErrorAction SilentlyContinue)
+ $taskOtherApps=@(Get-Process -Name 'GLPH','glph' -ErrorAction SilentlyContinue)
  if($taskOtherApps.Count-ne0){throw 'Another app or diagnostic is running; close it before the complete tray measurement.'}
  $taskFanTasks=@(Get-ScheduledTask -TaskName ('OmenHubPP-Fan-'+[Security.Principal.WindowsIdentity]::GetCurrent().User.Value) -ErrorAction SilentlyContinue)
  if($taskFanTasks.Count-ne0-and$taskResidents.Count-eq0){throw 'The installed fan helper is stopped; do not report a complete tray budget without it.'}
@@ -47,7 +47,7 @@ try{
  $taskReaderPid=[OmenCpuTrayMeasure]::ReaderPid($taskWindow)
  if($taskReaderPid-eq0){throw 'Cannot identify approved helper; refuse parent-only measurement.'}
  $taskReader=Get-Process -Id $taskReaderPid
- if($taskReader.ProcessName-cne'Omen Hub++'){throw 'Diagnostic PID differs from our helper.'}
+ if($taskReader.ProcessName-cne'GLPH'){throw 'Diagnostic PID differs from our helper.'}
  for($taskCycle=0;$taskCycle-lt$ResumeCycles;$taskCycle++){
   [void][OmenCpuTrayMeasure]::PostMessage($taskWindow,0x0010,[UIntPtr]::Zero,[IntPtr]::Zero)
   Start-Sleep -Milliseconds 500
@@ -73,13 +73,13 @@ try{
  $taskResidentStartCpu=@{};foreach($taskResident in $taskResidents){$taskResident.Refresh();$taskResidentStartCpu[$taskResident.Id]=$taskResident.TotalProcessorTime.TotalSeconds}
  Start-Sleep -Seconds ($DurationSeconds-5)
  $taskParent.Refresh();$taskReader.Refresh()
- $taskResidentsAfter=@(Get-Process -Name 'Omen Hub++ Fan' -ErrorAction SilentlyContinue)
+ $taskResidentsAfter=@(Get-Process -Name 'GLPH Fan' -ErrorAction SilentlyContinue)
  if((@($taskResidents.Id|Sort-Object)-join',')-cne(@($taskResidentsAfter.Id|Sort-Object)-join',')){throw 'The resident helper set changed during the sample.'}
  $taskResidentRecords=@(foreach($taskResident in $taskResidents){$taskResident.Refresh();if($taskResident.HasExited){throw 'A resident helper ended during measurement.'};[pscustomobject]@{Id=$taskResident.Id;Name=$taskResident.ProcessName;WorkingSetMB=[math]::Round($taskResident.WorkingSet64/1000000,2);WorkingSetBytes=$taskResident.WorkingSet64;CpuDelta=$taskResident.TotalProcessorTime.TotalSeconds-$taskResidentStartCpu[$taskResident.Id]}})
  $taskResidentBytes=($taskResidentRecords|Measure-Object -Property WorkingSetBytes -Sum).Sum
  $taskParentGpuLibraries=@($taskParent.Modules|Where-Object {$_.ModuleName-match'^(nvapi64(?:_impl)?|nvml)\.dll$'}|ForEach-Object {$_.ModuleName})
  if($taskParentGpuLibraries.Count-ne0){throw 'Dashboard retained NVIDIA libraries after isolated telemetry; inspect module lifetime.'}
- $taskRemainingReads=@(Get-CimInstance Win32_Process -Filter ('ParentProcessId = '+$taskParent.Id) -OperationTimeoutSec 5|Where-Object {$_.Name-eq'Omen Hub++.exe'})
+ $taskRemainingReads=@(Get-CimInstance Win32_Process -Filter ('ParentProcessId = '+$taskParent.Id) -OperationTimeoutSec 5|Where-Object {$_.Name-eq'glph.exe'})
  if($taskRemainingReads.Count-ne0){throw 'An owned read child remained during the tray measurement.'}
  $taskRecord=[pscustomobject]@{
   MeasuredAt=(Get-Date).ToString('o');DurationSeconds=$DurationSeconds

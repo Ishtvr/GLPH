@@ -5,10 +5,15 @@ mod clocks;
 use clocks::ClockReader;
 use glph_core::{
     CpuHardwareSample, CpuHardwareSource, CpuTemperatureKind, Inventory,
-    cpu::{AmdPackageEnergy, amd_package_watts, amd_tctl_c},
+    cpu::{AmdPackageEnergy, amd_ccd_temp_c, amd_package_watts, amd_tctl_c},
 };
 use sha2::{Digest, Sha256};
-use std::{fs, io::Read as _, ptr, time::Instant};
+use std::{
+    fs,
+    io::Read as _,
+    ptr,
+    time::{Duration, Instant},
+};
 use windows_sys::Win32::{
     Foundation::{
         CloseHandle, GENERIC_READ, GENERIC_WRITE, HANDLE, INVALID_HANDLE_VALUE, WAIT_ABANDONED,
@@ -28,19 +33,18 @@ use windows_sys::Win32::{
             WaitForSingleObject,
         },
     },
-    UI::Shell::{QUNS_BUSY, QUNS_RUNNING_D3D_FULL_SCREEN, SHQueryUserNotificationState},
+    UI::Shell::{QUNS_RUNNING_D3D_FULL_SCREEN, SHQueryUserNotificationState},
 };
 
-/// Returns true when a fullscreen 3D game or presentation holds the display so
-/// we can skip the 32-core APERF/MPERF affinity sweep and avoid cross-core
-/// preemption micro-stutters.
+/// Returns true when a fullscreen 3D game holds the display so we can skip the
+/// 32-core APERF/MPERF affinity sweep and avoid cross-core preemption stutters.
 fn fullscreen_3d_active() -> bool {
     let mut state = 0i32;
     // SAFETY: Stack out-parameter for documented Shell user notification query.
     if unsafe { SHQueryUserNotificationState(&mut state) } != 0 {
         return false;
     }
-    state == QUNS_RUNNING_D3D_FULL_SCREEN || state == QUNS_BUSY
+    state == QUNS_RUNNING_D3D_FULL_SCREEN
 }
 
 pub const CPU_MODULE_SHA256: &str =
@@ -171,6 +175,8 @@ enum Read {
     EnergyUnits,
     PackageEnergy,
     Temperature,
+    Ccd1Temp,
+    Ccd2Temp,
     ActualCycles,
     ReferenceCycles,
 }
@@ -180,6 +186,8 @@ impl Read {
             Self::EnergyUnits => (b"ioctl_read_msr", 0xc0010299),
             Self::PackageEnergy => (b"ioctl_read_msr", 0xc001029b),
             Self::Temperature => (b"ioctl_read_smn", 0x59800),
+            Self::Ccd1Temp => (b"ioctl_read_smn", 0x59b08),
+            Self::Ccd2Temp => (b"ioctl_read_smn", 0x59b0c),
             Self::ActualCycles => (b"ioctl_read_msr", 0xc00000e8),
             Self::ReferenceCycles => (b"ioctl_read_msr", 0xc00000e7),
         };
@@ -308,12 +316,60 @@ pub(super) fn driver_identity() -> Result<(), String> {
     }
     Ok(())
 }
+/// Measured Dragon Range / Raphael PM-table version (`0x00540208`).
+const PM_TABLE_VERSION: u32 = 0x540208;
+/// Minimum interval between SMU PM-table refreshes so 250 ms polling stays silky smooth.
+const PM_TABLE_MIN_INTERVAL: Duration = Duration::from_millis(750);
+
+#[derive(Default, Clone, Copy)]
+struct PmTelemetry {
+    core_power_w: Option<f64>,
+    soc_power_w: Option<f64>,
+    vcore_v: Option<f64>,
+    soc_v: Option<f64>,
+    ppt_w: Option<f64>,
+    ppt_limit_w: Option<f64>,
+    tdc_a: Option<f64>,
+    tdc_limit_a: Option<f64>,
+    edc_a: Option<f64>,
+    edc_limit_a: Option<f64>,
+    thermal_limit_c: Option<f64>,
+}
+
+fn decode_pm_telemetry(version: u32, t: &[f32]) -> Option<PmTelemetry> {
+    if version != PM_TABLE_VERSION || t.len() < 64 {
+        return None;
+    }
+    let range = |idx: usize, lo: f64, hi: f64| -> Option<f64> {
+        let v = f64::from(*t.get(idx)?);
+        (v.is_finite() && (lo..=hi).contains(&v)).then_some(v)
+    };
+    Some(PmTelemetry {
+        ppt_limit_w: range(2, 1.0, 300.0),
+        ppt_w: range(3, 0.0, 300.0),
+        tdc_limit_a: range(8, 1.0, 300.0),
+        tdc_a: range(9, 0.0, 300.0),
+        thermal_limit_c: range(10, 40.0, 125.0),
+        vcore_v: range(18, 0.2, 2.0).or_else(|| range(47, 0.2, 2.0)),
+        core_power_w: range(20, 0.0, 300.0).or_else(|| range(50, 0.0, 300.0)),
+        soc_power_w: range(21, 0.0, 150.0).or_else(|| range(55, 0.0, 150.0)),
+        soc_v: range(52, 0.2, 2.0),
+        edc_limit_a: range(62, 1.0, 300.0),
+        edc_a: range(63, 0.0, 300.0),
+    })
+}
+
 pub struct CpuHardwareReader {
     driver: Handle,
     pci: Handle,
     energy_units: Option<u64>,
     baseline: Option<(AmdPackageEnergy, Instant)>,
     clocks: ClockReader,
+    smu: Option<super::smu::Smu>,
+    last_pm_at: Option<Instant>,
+    cached_pm: Option<PmTelemetry>,
+    nvidia_thermal: Option<super::nvidia_thermal::BlackwellThermalReader>,
+    nvidia_thermal_probed: bool,
 }
 impl CpuHardwareReader {
     pub fn new(inventory: &Inventory) -> Result<Self, String> {
@@ -382,12 +438,18 @@ impl CpuHardwareReader {
         // create Global\Access_PCI at boot before Session-1 elevated GLPH runs.
         // Using the explicit cross-session SDDL prevents ERROR_ACCESS_DENIED (5).
         let pci = super::control_lease::create_or_open_mutex("Global\\Access_PCI")?;
+        let smu = super::smu::Smu::new(inventory).ok();
         Ok(Self {
             driver,
             pci: Handle(pci),
             energy_units: None,
             baseline: None,
             clocks: ClockReader::default(),
+            smu,
+            last_pm_at: None,
+            cached_pm: None,
+            nvidia_thermal: None,
+            nvidia_thermal_probed: false,
         })
     }
     fn read(&self, what: Read) -> Result<u64, String> {
@@ -398,21 +460,15 @@ impl CpuHardwareReader {
     pub fn temperature_sample(&self) -> Result<CpuHardwareSample, String> {
         let _low_prio = LowPriorityGuard::enter();
         let sample = CpuHardwareSample {
-            schema: 1,
-            source: CpuHardwareSource::PawnioAmdRapl,
-            temperature_kind: CpuTemperatureKind::AmdTctl,
-            package_power_w: None,
             temperature_c: Some(self.temperature_c()?),
-            power_interval_ms: None,
-            effective_clocks: None,
-            warnings: vec![],
+            ..Default::default()
         };
         sample.validate()?;
         Ok(sample)
     }
 
     fn temperature_c(&self) -> Result<f64, String> {
-        let wait = unsafe { WaitForSingleObject(self.pci.0, 100) };
+        let wait = unsafe { WaitForSingleObject(self.pci.0, 250) };
         if wait != WAIT_OBJECT_0 && wait != WAIT_ABANDONED {
             return Err("CPU temperature reader could not acquire the shared PCI mutex".into());
         }
@@ -423,12 +479,81 @@ impl CpuHardwareReader {
         }
         amd_tctl_c(raw as u32).ok_or("CPU Tctl response is unavailable or implausible".into())
     }
+
+    /// Reads Tctl + optional Zen 4 CCD1/CCD2 temperatures under one PCI lease.
+    fn temperatures(&self) -> Result<(f64, Option<f64>, Option<f64>), String> {
+        let wait = unsafe { WaitForSingleObject(self.pci.0, 250) };
+        if wait != WAIT_OBJECT_0 && wait != WAIT_ABANDONED {
+            return Err("CPU temperature reader could not acquire the shared PCI mutex".into());
+        }
+        let _pci = PciLease(&self.pci);
+        let raw = self.read(Read::Temperature)?;
+        if raw > u64::from(u32::MAX) {
+            return Err("CPU temperature register has unexpected high bits".into());
+        }
+        let tctl =
+            amd_tctl_c(raw as u32).ok_or("CPU Tctl response is unavailable or implausible")?;
+        let ccd1 = self
+            .read(Read::Ccd1Temp)
+            .ok()
+            .and_then(|v| u32::try_from(v).ok())
+            .and_then(amd_ccd_temp_c);
+        let ccd2 = self
+            .read(Read::Ccd2Temp)
+            .ok()
+            .and_then(|v| u32::try_from(v).ok())
+            .and_then(amd_ccd_temp_c);
+        Ok((tctl, ccd1, ccd2))
+    }
+
+    fn pm_telemetry(&mut self) -> Option<PmTelemetry> {
+        let due = self
+            .last_pm_at
+            .is_none_or(|at| at.elapsed() >= PM_TABLE_MIN_INTERVAL);
+        if due && let Some(smu) = self.smu.as_ref() {
+            self.last_pm_at = Some(Instant::now());
+            if let Ok((version, table)) = smu.pm_table(64)
+                && let Some(decoded) = decode_pm_telemetry(version, &table)
+            {
+                self.cached_pm = Some(decoded);
+            }
+        }
+        self.cached_pm
+    }
+
+    fn gpu_hotspot_temp_c(&mut self) -> Option<f32> {
+        if super::power_status().ac_connected == Some(false)
+            || super::dgpu::nvidia_gpu_awake() != Some(true)
+            || super::control_lease::gpu_pause_active()
+        {
+            return None;
+        }
+        if !self.nvidia_thermal_probed {
+            self.nvidia_thermal_probed = true;
+            self.nvidia_thermal = super::dgpu::nvidia_gpu_pci_bdf()
+                .and_then(|bdf| super::nvidia_thermal::BlackwellThermalReader::try_open(bdf).ok());
+        }
+        self.nvidia_thermal
+            .as_ref()?
+            .sample()
+            .ok()
+            .and_then(|reading| reading.hotspot_c)
+    }
+
     pub fn sample(&mut self) -> Result<CpuHardwareSample, String> {
         let _low_prio = LowPriorityGuard::enter();
         let result = (|| {
-            // Read SMN Tctl outside CPU-0 affinity pinning so waiting on the
-            // shared PCI mutex never stalls while pinned to logical core 0.
-            let temperature_c = Some(self.temperature_c()?);
+            // Read SMN Tctl + CCD1/CCD2 outside CPU-0 affinity pinning. A brief
+            // PCI mutex timeout is non-fatal so RAPL and clock baselines survive.
+            let mut warnings = Vec::new();
+            let (temperature_c, ccd1_temp_c, ccd2_temp_c) = match self.temperatures() {
+                Ok((tctl, c1, c2)) => (Some(tctl), c1, c2),
+                Err(error) if error.contains("shared PCI mutex") => {
+                    warnings.push(error);
+                    (None, None, None)
+                }
+                Err(error) => return Err(error),
+            };
             let (units, counter, now) = {
                 let affinity = Affinity::cpu_zero()?;
                 let units = match self.energy_units {
@@ -458,14 +583,12 @@ impl CpuHardwareReader {
             } else {
                 (None, None)
             };
-            let mut warnings = if previous.is_some() && package_power_w.is_none() {
-                vec![
+            if previous.is_some() && package_power_w.is_none() {
+                warnings.push(
                     "CPU energy units, counter or interval changed; a fresh baseline is required"
                         .into(),
-                ]
-            } else {
-                vec![]
-            };
+                );
+            }
             // Skip the 32-core APERF/MPERF affinity sweep while a fullscreen 3D
             // game is active so we never migrate across or preempt game cores.
             let effective_clocks = if fullscreen_3d_active() {
@@ -482,6 +605,8 @@ impl CpuHardwareReader {
                     }
                 }
             };
+            let pm = self.pm_telemetry().unwrap_or_default();
+            let gpu_hotspot_temp_c = self.gpu_hotspot_temp_c();
             let sample = CpuHardwareSample {
                 schema: 1,
                 source: CpuHardwareSource::PawnioAmdRapl,
@@ -490,6 +615,20 @@ impl CpuHardwareReader {
                 temperature_c,
                 power_interval_ms,
                 effective_clocks,
+                ccd1_temp_c,
+                ccd2_temp_c,
+                core_power_w: pm.core_power_w,
+                soc_power_w: pm.soc_power_w,
+                vcore_v: pm.vcore_v,
+                soc_v: pm.soc_v,
+                ppt_w: pm.ppt_w,
+                ppt_limit_w: pm.ppt_limit_w,
+                tdc_a: pm.tdc_a,
+                tdc_limit_a: pm.tdc_limit_a,
+                edc_a: pm.edc_a,
+                edc_limit_a: pm.edc_limit_a,
+                thermal_limit_c: pm.thermal_limit_c,
+                gpu_hotspot_temp_c,
                 warnings,
             };
             sample.validate()?;

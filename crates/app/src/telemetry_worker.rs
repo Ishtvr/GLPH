@@ -730,7 +730,6 @@ pub struct GpuTelemetry {
     next_id: u64,
     warnings: Vec<String>,
     lost: bool,
-    transient_busy: bool,
 }
 
 impl GpuTelemetry {
@@ -838,7 +837,6 @@ impl GpuTelemetry {
             next_id: 0,
             warnings: vec![],
             lost: false,
-            transient_busy: false,
         }
     }
 
@@ -850,7 +848,6 @@ impl GpuTelemetry {
         while self.rx.try_recv().is_ok() {}
         if self.tx.send(Request::Sample(expected_id)).is_err() {
             self.lost = true;
-            self.transient_busy = false;
             self.warnings = vec![t("warning.nvidia_ended").into()];
             return None;
         }
@@ -861,13 +858,11 @@ impl GpuTelemetry {
                 Ok((id, readout)) if id == expected_id => {
                     self.warnings = readout.warnings;
                     self.lost = readout.lost;
-                    self.transient_busy = readout.transient_busy;
                     return readout.sample;
                 }
                 Ok(_) => continue,
                 Err(_) => {
                     self.lost = true;
-                    self.transient_busy = false;
                     self.warnings = vec![t("warning.nvidia_timeout").into()];
                     return None;
                 }
@@ -881,10 +876,6 @@ impl GpuTelemetry {
 
     pub fn needs_reconnect(&self) -> bool {
         self.lost
-    }
-
-    pub fn last_was_transient_busy(&self) -> bool {
-        self.transient_busy
     }
 }
 
@@ -988,7 +979,6 @@ mod tests {
             next_id: 0,
             warnings: vec![],
             lost: false,
-            transient_busy: false,
         };
         let first = telemetry.sample().expect("first matching sample");
         assert_eq!(first.name, "RTX 5070");
